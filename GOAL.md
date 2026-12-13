@@ -29,12 +29,20 @@ I'd rather have 5 features that always work than 50 that sometimes do.
 4. **Profiles:** save/load named profiles, one default applied at startup.
 5. **Tray + autostart:** runs from the system tray, starts with Windows,
    re-applies the profile after sleep/resume.
-6. Later, only if 1–5 are rock solid: RAM and GPU (these need SMBus/I2C access;
+6. **Peripherals**, only after 1–5 work: my own mouse and keyboard over USB HID,
+   each added by exact VID/PID to the allowlist (no scanning for "any" mouse or
+   keyboard). Keyboard first: Razer Huntsman V2 Tenkeyless (1532:026B). Then the
+   mouse behind the Logitech LIGHTSPEED receiver (046D:C539; model to confirm).
+   Same rules as the motherboard: research the protocol, show the packets, wait
+   for my OK before the first write; Razer Synapse / Logitech G Hub closed.
+   Wireless mouse settings are re-applied when it wakes or reconnects.
+7. Later, only if 1–6 are rock solid: RAM and GPU (these need SMBus/I2C access;
    use PawnIO, never WinRing0).
 
 ## Non-goals
 - No game/music sync, screen ambilight, plugins, SDK server, or cloud account.
-- No supporting other vendors' hardware "just in case".
+- No supporting other vendors' hardware "just in case": only devices I own,
+  listed in the phases above.
 - No telemetry, no network access at all.
 
 ## Reliability rules (this is why OpenRGB annoys me)

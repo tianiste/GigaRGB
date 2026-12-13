@@ -1,9 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod events;
 mod log;
 mod profiles;
+mod system;
+mod tray;
 
 use std::sync::{Arc, Mutex};
+
+use tauri::{AppHandle, Emitter, Manager};
 
 use gigargb_core::board::{self, ZONES, ZoneKind};
 use gigargb_core::protocol::{EffectType, LED_COUNT_STEPS, Rgb, SPEED_MAX, SPEED_MIN};
@@ -136,7 +141,24 @@ impl AppState {
     fn set_result(&self, r: &Result<(), String>) {
         *self.last_error.lock().unwrap() = r.as_ref().err().cloned();
     }
+
+    /// Makes `name` the active profile and returns its settings (not written yet).
+    fn select_profile(&self, name: &str) -> Result<Vec<ZoneDto>, String> {
+        let list = {
+            let store = self.store.lock().unwrap();
+            normalize(store.profiles.get(name).ok_or(format!("no profile named '{name}'"))?)
+        };
+        *self.settings.lock().unwrap() = list.clone();
+        *self.active.lock().unwrap() = Some(name.to_owned());
+        Ok(list)
+    }
 }
+
+/// Tells an open window that settings, profiles or the error changed.
+fn notify_ui(app: &AppHandle) {
+    let _ = app.emit("state-changed", ());
+}
+
 
 fn effect_label(e: EffectType) -> &'static str {
     match e {
@@ -203,18 +225,19 @@ async fn apply(state: tauri::State<'_, AppState>, settings: Vec<ZoneDto>) -> Res
 /// The profile is loaded even if the hardware write fails; the error is returned.
 #[tauri::command]
 async fn load_profile(state: tauri::State<'_, AppState>, name: String) -> Result<(), String> {
-    let list = {
-        let store = state.store.lock().unwrap();
-        normalize(store.profiles.get(&name).ok_or(format!("no profile named '{name}'"))?)
-    };
-    *state.settings.lock().unwrap() = list.clone();
-    *state.active.lock().unwrap() = Some(name);
+    let list = state.select_profile(&name)?;
     write_async(&state, list).await
 }
 
 /// Saves the current settings under `name` (creates or overwrites).
 #[tauri::command]
-fn save_profile(state: tauri::State<'_, AppState>, name: String) -> Result<(), String> {
+fn save_profile(app: AppHandle, state: tauri::State<'_, AppState>, name: String) -> Result<(), String> {
+    save_profile_inner(&state, name)?;
+    tray::refresh(&app);
+    Ok(())
+}
+
+fn save_profile_inner(state: &AppState, name: String) -> Result<(), String> {
     let name = profiles::clean_name(&name)?;
     let current = state.settings.lock().unwrap().clone();
     let mut store = state.store.lock().unwrap();
@@ -230,7 +253,13 @@ fn save_profile(state: tauri::State<'_, AppState>, name: String) -> Result<(), S
 }
 
 #[tauri::command]
-fn delete_profile(state: tauri::State<'_, AppState>, name: String) -> Result<(), String> {
+fn delete_profile(app: AppHandle, state: tauri::State<'_, AppState>, name: String) -> Result<(), String> {
+    delete_profile_inner(&state, name)?;
+    tray::refresh(&app);
+    Ok(())
+}
+
+fn delete_profile_inner(state: &AppState, name: String) -> Result<(), String> {
     let mut store = state.store.lock().unwrap();
     let mut next = store.clone();
     if next.profiles.remove(&name).is_none() {
@@ -250,7 +279,13 @@ fn delete_profile(state: tauri::State<'_, AppState>, name: String) -> Result<(),
 
 /// Makes `name` the startup profile, or clears it with `None`.
 #[tauri::command]
-fn set_default_profile(state: tauri::State<'_, AppState>, name: Option<String>) -> Result<(), String> {
+fn set_default_profile(app: AppHandle, state: tauri::State<'_, AppState>, name: Option<String>) -> Result<(), String> {
+    set_default_inner(&state, name)?;
+    tray::refresh(&app);
+    Ok(())
+}
+
+fn set_default_inner(state: &AppState, name: Option<String>) -> Result<(), String> {
     let mut store = state.store.lock().unwrap();
     if let Some(n) = &name {
         if !store.profiles.contains_key(n) {
@@ -279,22 +314,37 @@ fn main() {
         active: Mutex::new(active),
         last_error: Mutex::new(None),
     };
-    let result = tauri::Builder::default()
+    let start_in_tray = std::env::args().any(|a| a == "--tray");
+    let app = tauri::Builder::default()
+        // A second launch (e.g. from the Start menu while autostart already
+        // runs it) just opens the existing window.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::show_main(app)))
         .manage(state)
         .setup(move |app| {
+            let handle = app.handle().clone();
+            tray::create(&handle)?;
+            system::refresh_autostart_path();
+            if !start_in_tray {
+                tray::show_main(&handle);
+            }
             // Apply the default profile in the background; the window opens at once.
             if let Some((name, list)) = startup {
-                let handle = tauri::Manager::app_handle(app).clone();
+                let h = handle.clone();
                 std::thread::spawn(move || {
-                    let st = tauri::Manager::state::<AppState>(&handle);
+                    let st = h.state::<AppState>();
                     let r = write_hw(&st.svc, &list);
                     log::write(&match &r {
                         Ok(()) => format!("applied startup profile '{name}'"),
                         Err(e) => format!("startup profile '{name}' not applied: {e}"),
                     });
                     st.set_result(&r);
+                    notify_ui(&h);
                 });
             }
+            // Resume / reconnect handling.
+            let (tx, rx) = std::sync::mpsc::channel();
+            system::start(tx);
+            std::thread::Builder::new().name("gigargb-events".into()).spawn(move || events::run(handle, rx))?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -305,8 +355,19 @@ fn main() {
             delete_profile,
             set_default_profile
         ])
-        .run(tauri::generate_context!());
-    if let Err(e) = result {
-        log::write(&format!("fatal: {e}"));
-    }
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(a) => a,
+        Err(e) => {
+            log::write(&format!("fatal: {e}"));
+            return;
+        }
+    };
+    app.run(|_app, event| {
+        // Closing the window only closes the window: keep running in the tray.
+        // Quit from the tray menu calls exit(0), which carries a code.
+        if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
+            api.prevent_exit();
+        }
+    });
 }

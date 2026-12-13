@@ -12,6 +12,7 @@
       {
         "label": "main",
         "title": "GigaRGB",
+        "create": false,
         "width": 760,
         "height": 480,
         "minWidth": 600,

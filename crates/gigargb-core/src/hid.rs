@@ -1,4 +1,4 @@
-//! Minimal Windows HID access, restricted to the allowlisted controller.
+﻿//! Minimal Windows HID access, restricted to the allowlisted controller.
 //!
 //! Device paths are filtered by VID/PID text *before* anything is opened, so
 //! unknown devices are never touched. A candidate is then opened with zero
@@ -25,22 +25,59 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::core::GUID;
 
 use crate::error::{Error, Result};
-use crate::protocol::{PACKET_LEN, PID, Packet, REPORT_ID, USAGE, USAGE_PAGE, VID};
 
 const HIDP_STATUS_SUCCESS: i32 = 0x0011_0000;
+
+/// One allowlist entry: everything a HID collection must match to be opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceSpec {
+    /// Shown in errors.
+    pub name: &'static str,
+    pub vid: u16,
+    pub pid: u16,
+    /// USB interface number (`MI_xx` in the path), if the device has several.
+    pub interface: Option<u8>,
+    pub usage_page: u16,
+    pub usage: u16,
+    /// Feature report length including the report ID byte.
+    pub feature_len: u16,
+}
+
+/// The motherboard's RGB controller (ITE IT8297, collection COL02).
+pub const IT8297: DeviceSpec = DeviceSpec {
+    name: "RGB controller (ITE IT8297, USB 048D:8297)",
+    vid: crate::protocol::VID,
+    pid: crate::protocol::PID,
+    interface: None,
+    usage_page: crate::protocol::USAGE_PAGE,
+    usage: crate::protocol::USAGE,
+    feature_len: crate::protocol::PACKET_LEN as u16,
+};
+
+/// Razer Huntsman V2 Tenkeyless, lighting control interface MI_03.
+pub const HUNTSMAN_V2_TKL: DeviceSpec = DeviceSpec {
+    name: "Razer Huntsman V2 Tenkeyless (USB 1532:026B)",
+    vid: crate::razer::VID,
+    pid: crate::razer::PID,
+    interface: Some(crate::razer::INTERFACE),
+    usage_page: crate::razer::USAGE_PAGE,
+    usage: crate::razer::USAGE,
+    feature_len: crate::razer::REPORT_LEN as u16,
+};
 
 fn last_error(op: &'static str) -> Error {
     Error::Os { op, code: unsafe { GetLastError() } }
 }
 
-/// True if a device path names the allowlisted VID/PID.
-fn path_is_allowlisted(path: &str) -> bool {
+/// True if a device path names the spec's VID/PID (and interface, if given).
+fn path_matches(spec: &DeviceSpec, path: &str) -> bool {
     let p = path.to_ascii_lowercase();
-    p.contains(&format!("vid_{VID:04x}&pid_{PID:04x}"))
+    p.contains(&format!("vid_{:04x}&pid_{:04x}", spec.vid, spec.pid))
+        && spec.interface.is_none_or(|i| p.contains(&format!("&mi_{i:02x}")))
 }
 
-/// Lists HID interface paths whose path text matches the allowlist.
-fn candidate_paths() -> Result<Vec<String>> {
+/// Lists HID interface paths whose path text matches the spec.
+fn candidate_paths(spec: &DeviceSpec) -> Result<Vec<String>> {
     let mut out = Vec::new();
     unsafe {
         let mut guid: GUID = std::mem::zeroed();
@@ -73,7 +110,7 @@ fn candidate_paths() -> Result<Vec<String>> {
             let max = (needed as usize - 4) / 2;
             let len = (0..max).position(|k| *p.add(k) == 0).unwrap_or(max);
             let path = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
-            if path_is_allowlisted(&path) {
+            if path_matches(spec, &path) {
                 out.push(path);
             }
         }
@@ -136,46 +173,53 @@ impl HidDevice {
         }
     }
 
-    /// Finds and opens the allowlisted RGB collection for read/write.
-    pub fn open_controller() -> Result<HidDevice> {
-        for path in candidate_paths()? {
+    /// Finds and opens the collection matching `spec` for read/write.
+    pub fn open(spec: &DeviceSpec) -> Result<HidDevice> {
+        for path in candidate_paths(spec)? {
             let Ok(probe) = HidDevice::open_raw(&path, 0) else { continue };
             let Some(id) = probe.identity() else { continue };
             drop(probe);
-            if id == (VID, PID, USAGE_PAGE, USAGE, PACKET_LEN as u16) {
+            if id == (spec.vid, spec.pid, spec.usage_page, spec.usage, spec.feature_len) {
                 return HidDevice::open_raw(&path, GENERIC_READ | GENERIC_WRITE);
             }
         }
-        Err(Error::NotFound)
+        Err(Error::NotFound(spec.name))
     }
 
     pub fn path(&self) -> &str {
         &self.path
     }
 
-    pub fn set_feature(&self, p: &Packet) -> Result<()> {
-        debug_assert_eq!(p[0], REPORT_ID);
-        let ok = unsafe { HidD_SetFeature(self.handle, p.as_ptr() as _, PACKET_LEN as u32) };
+    /// Sends a feature report; `buf[0]` is the report ID.
+    pub fn set_feature(&self, buf: &[u8]) -> Result<()> {
+        let ok = unsafe { HidD_SetFeature(self.handle, buf.as_ptr() as _, buf.len() as u32) };
         if ok == 0 { Err(last_error("HidD_SetFeature")) } else { Ok(()) }
     }
 
-    pub fn get_feature(&self) -> Result<Packet> {
-        let mut p = [0u8; PACKET_LEN];
-        p[0] = REPORT_ID;
-        let ok = unsafe { HidD_GetFeature(self.handle, p.as_mut_ptr() as _, PACKET_LEN as u32) };
-        if ok == 0 { Err(last_error("HidD_GetFeature")) } else { Ok(p) }
+    /// Reads a feature report into `buf`; set `buf[0]` to the report ID first.
+    pub fn get_feature(&self, buf: &mut [u8]) -> Result<()> {
+        let ok = unsafe { HidD_GetFeature(self.handle, buf.as_mut_ptr() as _, buf.len() as u32) };
+        if ok == 0 { Err(last_error("HidD_GetFeature")) } else { Ok(()) }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::path_is_allowlisted;
+    use super::{HUNTSMAN_V2_TKL, IT8297, path_matches};
 
     #[test]
     fn allowlist_by_path() {
-        assert!(path_is_allowlisted(r"\\?\hid#vid_048d&pid_8297&col02#7&1a7dc604&0&0001#{4d1e55b2-f16f-11cf-88cb-001111000030}"));
-        assert!(path_is_allowlisted(r"\\?\HID#VID_048D&PID_8297&COL01#x"));
-        assert!(!path_is_allowlisted(r"\\?\hid#vid_046d&pid_c52b&mi_02#x"));
-        assert!(!path_is_allowlisted(r"\\?\hid#vid_048d&pid_5702#x"));
+        assert!(path_matches(&IT8297, r"\\?\hid#vid_048d&pid_8297&col02#7&1a7dc604&0&0001#{4d1e55b2-f16f-11cf-88cb-001111000030}"));
+        assert!(path_matches(&IT8297, r"\\?\HID#VID_048D&PID_8297&COL01#x"));
+        assert!(!path_matches(&IT8297, r"\\?\hid#vid_046d&pid_c52b&mi_02#x"));
+        assert!(!path_matches(&IT8297, r"\\?\hid#vid_048d&pid_5702#x"));
+    }
+
+    #[test]
+    fn keyboard_only_on_its_control_interface() {
+        assert!(path_matches(&HUNTSMAN_V2_TKL, r"\\?\hid#vid_1532&pid_026b&mi_03#8&1c85f883&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"));
+        assert!(!path_matches(&HUNTSMAN_V2_TKL, r"\\?\hid#vid_1532&pid_026b&mi_00#8&beba29&0&0000#x"));
+        assert!(!path_matches(&HUNTSMAN_V2_TKL, r"\\?\hid#vid_1532&pid_026b&mi_04&col01#x"));
+        assert!(!path_matches(&HUNTSMAN_V2_TKL, r"\\?\hid#vid_1532&pid_0000&mi_03#x"));
     }
 }

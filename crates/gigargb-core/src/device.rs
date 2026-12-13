@@ -42,9 +42,12 @@ pub struct Controller {
 impl Controller {
     /// Opens the allowlisted controller and reads its info report (`CC 60`).
     pub fn open() -> Result<Controller> {
-        let dev = HidDevice::open_controller()?;
+        let dev = HidDevice::open(&crate::hid::IT8297)?;
         dev.set_feature(&protocol::info_request())?;
-        let info = protocol::parse_info(&dev.get_feature()?);
+        let mut report = [0u8; protocol::PACKET_LEN];
+        report[0] = protocol::REPORT_ID;
+        dev.get_feature(&mut report)?;
+        let info = protocol::parse_info(&report);
         Ok(Controller { dev, info, disable_mask: Cell::new(None), dled1_count: Cell::new(None) })
     }
 

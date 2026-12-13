@@ -1,8 +1,8 @@
 //! The single device-access layer.
 //!
-//! One dedicated thread owns the controller handle. Every hardware access is
-//! a job sent to that thread and run in order, so no two threads ever touch
-//! the device. The thread blocks on its queue while idle: no polling.
+//! Each device gets one dedicated thread that owns its handle. Every hardware
+//! access is a job sent to that thread and run in order, so no two threads
+//! ever touch a device. The thread blocks on its queue while idle: no polling.
 //!
 //! If a call fails with an OS error (device unplugged, controller reset), the
 //! handle is dropped, reopened once and the job retried. If that fails too the
@@ -13,28 +13,48 @@ use std::thread::JoinHandle;
 
 use crate::device::Controller;
 use crate::error::{Error, Result};
+use crate::keyboard::Keyboard;
 
-type Job = Box<dyn FnOnce(&mut Option<Controller>) + Send>;
+/// A device the service can open (and reopen after errors).
+pub trait Device: Send + 'static {
+    fn open() -> Result<Self>
+    where
+        Self: Sized;
+}
 
-pub struct DeviceService {
-    tx: Option<Sender<Job>>,
+impl Device for Controller {
+    fn open() -> Result<Self> {
+        Controller::open()
+    }
+}
+
+impl Device for Keyboard {
+    fn open() -> Result<Self> {
+        Keyboard::open()
+    }
+}
+
+type Job<D> = Box<dyn FnOnce(&mut Option<D>) + Send>;
+
+pub struct DeviceService<D: Device> {
+    tx: Option<Sender<Job<D>>>,
     thread: Option<JoinHandle<()>>,
 }
 
-fn run<T>(slot: &mut Option<Controller>, f: &mut dyn FnMut(&Controller) -> Result<T>) -> Result<T> {
+fn run<D: Device, T>(slot: &mut Option<D>, f: &mut dyn FnMut(&D) -> Result<T>) -> Result<T> {
     if slot.is_none() {
-        *slot = Some(Controller::open()?);
+        *slot = Some(D::open()?);
     }
     f(slot.as_ref().unwrap())
 }
 
-impl DeviceService {
-    pub fn start() -> DeviceService {
-        let (tx, rx) = mpsc::channel::<Job>();
+impl<D: Device> DeviceService<D> {
+    pub fn start(name: &str) -> DeviceService<D> {
+        let (tx, rx) = mpsc::channel::<Job<D>>();
         let thread = std::thread::Builder::new()
-            .name("gigargb-device".into())
+            .name(format!("gigargb-{name}"))
             .spawn(move || {
-                let mut slot: Option<Controller> = None;
+                let mut slot: Option<D> = None;
                 for job in rx {
                     job(&mut slot);
                 }
@@ -47,11 +67,11 @@ impl DeviceService {
     pub fn call<T, F>(&self, f: F) -> Result<T>
     where
         T: Send + 'static,
-        F: FnMut(&Controller) -> Result<T> + Send + 'static,
+        F: FnMut(&D) -> Result<T> + Send + 'static,
     {
         let (rtx, rrx) = mpsc::sync_channel(1);
         let mut f = f;
-        let job: Job = Box::new(move |slot| {
+        let job: Job<D> = Box::new(move |slot| {
             let mut r = run(slot, &mut f);
             if let Err(Error::Os { .. }) = r {
                 // Stale handle: drop it, reconnect once, retry.
@@ -75,7 +95,7 @@ impl DeviceService {
     }
 }
 
-impl Drop for DeviceService {
+impl<D: Device> Drop for DeviceService<D> {
     fn drop(&mut self) {
         self.tx.take();
         if let Some(t) = self.thread.take() {

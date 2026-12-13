@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+﻿#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod events;
 mod log;
@@ -12,7 +12,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use gigargb_core::board::{self, ZONES, ZoneKind};
 use gigargb_core::protocol::{EffectType, LED_COUNT_STEPS, Rgb, SPEED_MAX, SPEED_MIN};
-use gigargb_core::{DeviceService, Zone, ZoneSetting};
+use gigargb_core::{Controller, DeviceService, Zone, ZoneSetting};
 use serde::{Deserialize, Serialize};
 
 /// One zone's setting as the UI and profiles see it.
@@ -67,7 +67,7 @@ fn normalize(list: &[ZoneDto]) -> Vec<ZoneDto> {
 }
 
 /// Writes zone settings to the hardware (blocking; runs on the device thread).
-fn write_hw(svc: &DeviceService, settings: &[ZoneDto]) -> Result<(), String> {
+fn write_hw(svc: &DeviceService<Controller>, settings: &[ZoneDto]) -> Result<(), String> {
     let core: Vec<(Zone, ZoneSetting)> = settings.iter().map(ZoneDto::to_core).collect::<Result<_, _>>()?;
     // D_LED1 is the only ARGB header on this board.
     let dled1_leds = settings
@@ -121,7 +121,7 @@ struct UiState {
 }
 
 pub struct AppState {
-    svc: Arc<DeviceService>,
+    svc: Arc<DeviceService<Controller>>,
     settings: Mutex<Vec<ZoneDto>>,
     store: Mutex<profiles::Store>,
     active: Mutex<Option<String>>,
@@ -308,7 +308,7 @@ fn main() {
         None => (ZONES.iter().map(ZoneDto::default_for).collect(), None),
     };
     let state = AppState {
-        svc: Arc::new(DeviceService::start()),
+        svc: Arc::new(DeviceService::start("mb")),
         settings: Mutex::new(settings),
         store: Mutex::new(store),
         active: Mutex::new(active),

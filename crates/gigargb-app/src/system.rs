@@ -1,4 +1,4 @@
-//! Windows integration: resume notifications, controller arrival/removal
+﻿//! Windows integration: resume notifications, controller arrival/removal
 //! notifications and the "start with Windows" registry value.
 //!
 //! All notifications are event-driven callbacks from Windows (no polling).
@@ -27,11 +27,39 @@ use windows_sys::core::GUID;
 
 use crate::log;
 
+/// An allowlisted device whose arrival/removal we watch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dev {
+    Board,
+    Keyboard,
+}
+
+impl Dev {
+    pub fn name(self) -> &'static str {
+        match self {
+            Dev::Board => "RGB controller",
+            Dev::Keyboard => "keyboard",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SysEvent {
     Resumed,
-    ControllerArrived,
-    ControllerRemoved,
+    Arrived(Dev),
+    Removed(Dev),
+}
+
+/// Same allowlist as the core: the IT8297 RGB collection and the keyboard's
+/// lighting interface only.
+fn dev_for_link(link: &str) -> Option<Dev> {
+    if link.contains("vid_048d&pid_8297") && link.contains("col02") {
+        Some(Dev::Board)
+    } else if link.contains("vid_1532&pid_026b&mi_03") {
+        Some(Dev::Keyboard)
+    } else {
+        None
+    }
 }
 
 static SINK: Mutex<Option<Sender<SysEvent>>> = Mutex::new(None);
@@ -66,13 +94,10 @@ unsafe extern "system" fn device_cb(
         let len = (0..max).position(|k| *p.add(k) == 0).unwrap_or(max);
         String::from_utf16_lossy(std::slice::from_raw_parts(p, len)).to_ascii_lowercase()
     };
-    // Same allowlist as the core: only the RGB collection of the IT8297.
-    if !link.contains("vid_048d&pid_8297") || !link.contains("col02") {
-        return 0;
-    }
+    let Some(dev) = dev_for_link(&link) else { return 0 };
     match action {
-        CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL => emit(SysEvent::ControllerArrived),
-        CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL => emit(SysEvent::ControllerRemoved),
+        CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL => emit(SysEvent::Arrived(dev)),
+        CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL => emit(SysEvent::Removed(dev)),
         _ => {}
     }
     0

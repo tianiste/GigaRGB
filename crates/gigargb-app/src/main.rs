@@ -12,13 +12,55 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use gigargb_core::board::{self, ZONES, ZoneKind};
 use gigargb_core::protocol::{EffectType, LED_COUNT_STEPS, Rgb, SPEED_MAX, SPEED_MIN};
-use gigargb_core::{Controller, DeviceService, Zone, ZoneSetting};
+use gigargb_core::{Controller, DeviceService, Keyboard, Zone, ZoneSetting};
 use serde::{Deserialize, Serialize};
+
+/// Zone id of the Razer keyboard (one zone: the whole backlight).
+pub const KEYBOARD_ID: &str = "keyboard";
+
+/// Where a UI zone's setting goes.
+#[derive(Clone, Copy, Debug)]
+enum Target {
+    Board(Zone),
+    Keyboard,
+}
+
+fn target(id: &str) -> Option<Target> {
+    if id == KEYBOARD_ID {
+        Some(Target::Keyboard)
+    } else {
+        board::zone_by_id(id).map(|z| Target::Board(*z))
+    }
+}
+
+/// Every zone id the app shows, in display order.
+fn all_zone_ids() -> Vec<&'static str> {
+    ZONES.iter().map(|z| z.id).chain(std::iter::once(KEYBOARD_ID)).collect()
+}
+
+/// One device-access service per device: each has its own thread, so no two
+/// threads ever touch one device and a slow device never blocks another.
+pub struct Devices {
+    pub mb: DeviceService<Controller>,
+    pub kb: DeviceService<Keyboard>,
+}
+
+impl Devices {
+    fn start() -> Devices {
+        Devices { mb: DeviceService::start("mb"), kb: DeviceService::start("kb") }
+    }
+
+    /// Forgets open handles; the next write reconnects.
+    pub fn reset_connections(&self) {
+        self.mb.reset_connection();
+        self.kb.reset_connection();
+    }
+}
 
 /// One zone's setting as the UI and profiles see it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ZoneDto {
-    id: String,
+    pub id: String,
     effect: String,
     /// "rrggbb"
     color: String,
@@ -36,12 +78,12 @@ fn default_leds() -> u16 {
 }
 
 impl ZoneDto {
-    fn default_for(z: &Zone) -> Self {
-        ZoneDto { id: z.id.into(), effect: "static".into(), color: "ffffff".into(), brightness: 100, speed: 5, leds: 32 }
+    fn default_for(id: &str) -> Self {
+        ZoneDto { id: id.into(), effect: "static".into(), color: "ffffff".into(), brightness: 100, speed: 5, leds: 32 }
     }
 
-    fn to_core(&self) -> Result<(Zone, ZoneSetting), String> {
-        let zone = *board::zone_by_id(&self.id).ok_or(format!("unknown zone '{}'", self.id))?;
+    fn to_core(&self) -> Result<(Target, ZoneSetting), String> {
+        let zone = target(&self.id).ok_or(format!("unknown zone '{}'", self.id))?;
         let effect = EffectType::from_id(&self.effect).ok_or(format!("unknown effect '{}'", self.effect))?;
         let color = Rgb::from_hex(&self.color).ok_or(format!("bad color '{}'", self.color))?;
         let pct = self.brightness.min(100) as u32;
@@ -57,34 +99,58 @@ impl ZoneDto {
     }
 }
 
-/// One entry per board zone, in board order: known ids taken from `list`,
-/// missing ones filled with defaults, unknown ones dropped.
+/// One entry per zone, in display order: known ids taken from `list`,
+/// missing ones filled with defaults, unknown ones dropped. Profiles saved
+/// before the keyboard existed get a default keyboard entry.
 fn normalize(list: &[ZoneDto]) -> Vec<ZoneDto> {
-    ZONES
-        .iter()
-        .map(|z| list.iter().find(|s| s.id == z.id && s.to_core().is_ok()).cloned().unwrap_or_else(|| ZoneDto::default_for(z)))
+    all_zone_ids()
+        .into_iter()
+        .map(|id| list.iter().find(|s| s.id == id && s.to_core().is_ok()).cloned().unwrap_or_else(|| ZoneDto::default_for(id)))
         .collect()
 }
 
-/// Writes zone settings to the hardware (blocking; runs on the device thread).
-fn write_hw(svc: &DeviceService<Controller>, settings: &[ZoneDto]) -> Result<(), String> {
-    let core: Vec<(Zone, ZoneSetting)> = settings.iter().map(ZoneDto::to_core).collect::<Result<_, _>>()?;
-    // D_LED1 is the only ARGB header on this board.
-    let dled1_leds = settings
-        .iter()
-        .zip(&core)
-        .find(|(_, (z, _))| z.kind == ZoneKind::Argb5V)
-        .map(|(s, _)| s.leds.clamp(1, 1024));
-    svc.call(move |c| {
-        if let Some(n) = dled1_leds {
-            c.set_dled1_count(n)?;
+/// Writes zone settings to the hardware (blocking; runs on the device threads).
+/// Every device is written even if another one fails; errors are combined.
+fn write_hw(dev: &Devices, settings: &[ZoneDto]) -> Result<(), String> {
+    let mut board: Vec<(Zone, ZoneSetting)> = Vec::new();
+    let mut dled1_leds = None;
+    let mut keyboard = None;
+    for s in settings {
+        match s.to_core()? {
+            (Target::Board(z), set) => {
+                if z.kind == ZoneKind::Argb5V {
+                    // D_LED1 is the only ARGB header on this board.
+                    dled1_leds = Some(s.leds.clamp(1, 1024));
+                }
+                board.push((z, set));
+            }
+            (Target::Keyboard, set) => keyboard = Some(set),
         }
-        c.apply(&core)
-    })
-    .map_err(|e| {
-        log::write(&format!("write failed: {e}"));
-        e.to_string()
-    })
+    }
+    let mut errors = Vec::new();
+    if !board.is_empty() {
+        let r = dev.mb.call(move |c| {
+            if let Some(n) = dled1_leds {
+                c.set_dled1_count(n)?;
+            }
+            c.apply(&board)
+        });
+        if let Err(e) = r {
+            errors.push(e.to_string());
+        }
+    }
+    if let Some(set) = keyboard {
+        if let Err(e) = dev.kb.call(move |k| k.apply(&set)) {
+            errors.push(e.to_string());
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        let msg = errors.join("; ");
+        log::write(&format!("write failed: {msg}"));
+        Err(msg)
+    }
 }
 
 #[derive(Serialize)]
@@ -92,6 +158,8 @@ struct ZoneInfo {
     id: &'static str,
     name: &'static str,
     kind: &'static str,
+    /// False where the hardware effects have no speed setting (the keyboard).
+    has_speed: bool,
 }
 
 #[derive(Serialize)]
@@ -121,7 +189,7 @@ struct UiState {
 }
 
 pub struct AppState {
-    svc: Arc<DeviceService<Controller>>,
+    pub devices: Arc<Devices>,
     settings: Mutex<Vec<ZoneDto>>,
     store: Mutex<profiles::Store>,
     active: Mutex<Option<String>>,
@@ -182,7 +250,9 @@ fn get_state(state: tauri::State<'_, AppState>) -> UiState {
                     ZoneKind::Rgb12V => "12V RGB",
                     ZoneKind::Argb5V => "5V ARGB",
                 },
+                has_speed: true,
             })
+            .chain(std::iter::once(ZoneInfo { id: KEYBOARD_ID, name: "Razer Huntsman V2 TKL", kind: "Keyboard", has_speed: false }))
             .collect(),
         effects: EffectType::ALL
             .iter()
@@ -196,8 +266,8 @@ fn get_state(state: tauri::State<'_, AppState>) -> UiState {
 }
 
 async fn write_async(state: &AppState, settings: Vec<ZoneDto>) -> Result<(), String> {
-    let svc = state.svc.clone();
-    let r = tauri::async_runtime::spawn_blocking(move || write_hw(&svc, &settings))
+    let devices = state.devices.clone();
+    let r = tauri::async_runtime::spawn_blocking(move || write_hw(&devices, &settings))
         .await
         .map_err(|e| format!("internal error: {e}"))?;
     state.set_result(&r);
@@ -305,10 +375,10 @@ fn main() {
     let startup = store.default.as_ref().and_then(|d| store.profiles.get(d).map(|p| (d.clone(), normalize(p))));
     let (settings, active) = match &startup {
         Some((name, list)) => (list.clone(), Some(name.clone())),
-        None => (ZONES.iter().map(ZoneDto::default_for).collect(), None),
+        None => (all_zone_ids().into_iter().map(ZoneDto::default_for).collect(), None),
     };
     let state = AppState {
-        svc: Arc::new(DeviceService::start("mb")),
+        devices: Arc::new(Devices::start()),
         settings: Mutex::new(settings),
         store: Mutex::new(store),
         active: Mutex::new(active),
@@ -332,7 +402,7 @@ fn main() {
                 let h = handle.clone();
                 std::thread::spawn(move || {
                     let st = h.state::<AppState>();
-                    let r = write_hw(&st.svc, &list);
+                    let r = write_hw(&st.devices, &list);
                     log::write(&match &r {
                         Ok(()) => format!("applied startup profile '{name}'"),
                         Err(e) => format!("startup profile '{name}' not applied: {e}"),

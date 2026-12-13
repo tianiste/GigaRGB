@@ -1,4 +1,4 @@
-//! Tray icon, its menu, and the main window's lifecycle.
+﻿//! Tray icon, its menu, and the main window's lifecycle.
 //!
 //! Closing the window destroys it (freeing the WebView2 memory); the app keeps
 //! running in the tray. Opening it again builds a fresh window.
@@ -36,7 +36,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         sub = sub.item(&MenuItem::with_id(app, "noprofiles", "(no profiles saved)", false, None::<&str>)?);
     }
     for n in &info.names {
-        let label = if info.default.as_deref() == Some(n.as_str()) { format!("{n} ★") } else { n.clone() };
+        let label = if info.default.as_deref() == Some(n.as_str()) { format!("{n} â˜…") } else { n.clone() };
         let item = CheckMenuItem::with_id(
             app,
             format!("{PROFILE_PREFIX}{n}"),
@@ -90,7 +90,7 @@ fn on_menu(app: &AppHandle, id: &str) {
                         // Never block the UI thread on hardware I/O.
                         std::thread::spawn(move || {
                             let st = app2.state::<AppState>();
-                            let r = write_hw(&st.svc, &list);
+                            let r = write_hw(&st.devices, &list);
                             st.set_result(&r);
                             notify_ui(&app2);
                         });

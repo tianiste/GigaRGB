@@ -11,6 +11,10 @@ I'd rather have 5 features that always work than 50 that sometimes do.
 - RGB controller on the board: ITE IT8297, USB VID 048D PID 8297. It shows up
   as two HID collections (COL01, COL02); work out which one takes the RGB
   feature reports before writing anything.
+- Keyboard: Razer Huntsman V2 Tenkeyless (USB 1532:026B), wired.
+- Mouse: Logitech, wireless via LIGHTSPEED receiver (USB 046D:C539); exact model to confirm.
+- Headset: SteelSeries (USB 1038:12AA); not in scope.
+- Unknown USB device 23C5:1478; not in scope until identified.
 - RAM: skip for now
 - GPU: skip for now
 - Fans / strips on the LED headers: unknown. Figure it out: read what the

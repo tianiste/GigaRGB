@@ -87,6 +87,9 @@ function renderEditor() {
   toggleRow("speed-row", e.uses_speed);
   $("brightness").disabled = off;
   $("brightness").closest(".row").classList.toggle("disabled", off);
+  const argb = zones.find((z) => z.id === selected).kind.includes("ARGB");
+  $("leds-row").hidden = !argb;
+  $("leds").value = String(s.leds);
 }
 
 function toggleRow(id, enabled) {
@@ -119,9 +122,11 @@ function wire() {
   });
   $("brightness").addEventListener("input", (ev) => edit({ brightness: Number(ev.target.value) }));
   $("speed").addEventListener("input", (ev) => edit({ speed: Number(ev.target.value) }));
+  $("leds").addEventListener("change", (ev) => edit({ leds: Number(ev.target.value) }));
   $("apply-all").addEventListener("click", () => {
     const src = settings[selected];
-    for (const z of zones) settings[z.id] = { ...src, id: z.id };
+    // LED count is a property of the header, not of the look: keep each zone's own.
+    for (const z of zones) settings[z.id] = { ...src, id: z.id, leds: settings[z.id].leds };
     renderZones();
     send(zones.map((z) => ({ ...settings[z.id] })));
   });
@@ -138,6 +143,12 @@ async function init() {
     o.value = e.id;
     o.textContent = e.label;
     sel.append(o);
+  }
+  for (const n of st.led_counts) {
+    const o = document.createElement("option");
+    o.value = String(n);
+    o.textContent = String(n);
+    $("leds").append(o);
   }
   wire();
   select(zones[0].id);

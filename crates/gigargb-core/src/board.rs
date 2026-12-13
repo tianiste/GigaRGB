@@ -26,7 +26,9 @@ pub struct Zone {
 /// Zones of the B450 GAMING X, in display order.
 pub const ZONES: &[Zone] = &[
     Zone { id: "strip", name: "LED_C — RGB strip", index: 4, kind: ZoneKind::Rgb12V },
-    Zone { id: "fans", name: "D_LED1 — CPU light + fans", index: 5, kind: ZoneKind::Argb5V },
+    // Cooler and fans hang on a splitter: they all mirror the same data, so
+    // they can't be split into separate zones (verified 2026-12-13).
+    Zone { id: "fans", name: "D_LED1 — CPU cooler + fans", index: 5, kind: ZoneKind::Argb5V },
 ];
 
 /// `device_num` the controller reports on this board.

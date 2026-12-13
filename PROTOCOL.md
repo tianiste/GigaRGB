@@ -158,6 +158,14 @@ A web search confirms the board has `D_LED1` and `LED_C`.
   Rainbow wave: not sent yet. Both get checked from the UI.
 - 2026-12-13 app window (Phase 2): user confirmed static, breathing, color cycle, rainbow wave
   (incl. wave on D_LED1), brightness/speed sliders and "apply to all" all work.
+- 2026-12-13 per-LED on D_LED1: `CC 34 01 00 00`, `CC 32 01 00` (+50 ms), 4× `CC 58` (64 LEDs,
+  blocks of 8, GRB). **Works:** static color blocks across the cooler and fans; strip unaffected.
+  No `CC 28` apply needed for per-LED data.
+- 2026-12-13 blocks test: every device on D_LED1 showed red/green/blue/yellow; LEDs 0–3 only lit a
+  red section on **every** device → cooler + fans are on a **splitter** (parallel, mirrored data),
+  each device ≤ 32 LEDs. D_LED1 can't be split into per-device zones in software.
+- 2026-12-13 app sends `CC 32 00` (+50 ms) before its first effect on each connection: fans came
+  back from per-LED mode to the chosen effect.
 
 ## 6. First writes (need your OK)
 Step A, read-only query (the device's state doesn't change):

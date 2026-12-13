@@ -54,6 +54,8 @@ select, input[type="text"] {
   border-radius: 4px; padding: 5px 8px;
 }
 select { grid-column: 2 / 4; }
+.hint { grid-column: 2 / 4; color: var(--muted); font-size: 12px; margin-top: -8px; }
+[hidden] { display: none !important; }
 .color-wrap { display: flex; gap: 8px; align-items: center; grid-column: 2 / 4; }
 input[type="color"] { width: 44px; height: 30px; padding: 0; border: 1px solid var(--border); border-radius: 4px; background: none; }
 #color-hex { width: 90px; font-family: Consolas, monospace; }

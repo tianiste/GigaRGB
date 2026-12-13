@@ -12,6 +12,9 @@ usage:
   gigargb set [--effect static|breathing|cycle|wave] [--color RRGGBB]
               [--zone strip|fans|all] [--brightness 0-100] [--speed 1-10] [--dry-run]
   gigargb off [--zone strip|fans|all] [--dry-run]
+  gigargb leds --count N (--blocks K | --range A-B --color RRGGBB) [--dry-run]
+              per-LED colors on D_LED1 (for mapping segments). --blocks paints
+              blocks of K LEDs in a fixed palette; --range lights LEDs A..=B only.
 
   --color is required for static and breathing. --speed: 1 slowest, 10 fastest (default 5).";
 
@@ -85,6 +88,7 @@ fn hex(p: &[u8]) -> String {
 fn write(settings: Vec<(Zone, ZoneSetting)>, dry_run: bool) -> Result<(), String> {
     if dry_run {
         println!("dry run, would send:");
+        println!("  mask   {}  (built-in effects on, then 50 ms)", hex(&protocol::effect_disable_packet(0)));
         for (z, s) in &settings {
             println!("  {:<6} {}", z.id, hex(&protocol::effect_packet(z.index, s.effect, s.color, s.brightness, s.speed)));
         }
@@ -121,11 +125,73 @@ fn set(o: Opts) -> Result<(), String> {
     write(o.zones.iter().map(|z| (*z, s)).collect(), o.dry_run)
 }
 
+const PALETTE: [(&str, Rgb); 8] = [
+    ("red", Rgb::new(255, 0, 0)),
+    ("green", Rgb::new(0, 255, 0)),
+    ("blue", Rgb::new(0, 0, 255)),
+    ("yellow", Rgb::new(255, 200, 0)),
+    ("cyan", Rgb::new(0, 255, 255)),
+    ("magenta", Rgb::new(255, 0, 255)),
+    ("white", Rgb::new(255, 255, 255)),
+    ("orange", Rgb::new(255, 80, 0)),
+];
+
+fn leds(args: &[String]) -> Result<(), String> {
+    let (mut count, mut blocks, mut range, mut color, mut dry_run) = (None, None, None, None, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
+        match a.as_str() {
+            "--count" => count = Some(val("--count")?.parse::<u16>().ok().filter(|n| (1..=1024).contains(n)).ok_or("bad --count, expected 1-1024")?),
+            "--blocks" => blocks = Some(val("--blocks")?.parse::<u16>().ok().filter(|n| *n >= 1).ok_or("bad --blocks")?),
+            "--range" => {
+                let v = val("--range")?;
+                let (a, b) = v.split_once('-').ok_or("bad --range, expected A-B")?;
+                let (a, b): (u16, u16) = (a.parse().map_err(|_| "bad --range")?, b.parse().map_err(|_| "bad --range")?);
+                if a > b {
+                    return Err("bad --range, A must be <= B".into());
+                }
+                range = Some((a, b));
+            }
+            "--color" => color = Some(Rgb::from_hex(&val("--color")?).ok_or("bad --color")?),
+            "--dry-run" | "-n" => dry_run = true,
+            other => return Err(format!("unknown option '{other}'")),
+        }
+    }
+    let count = count.ok_or("leds needs --count N")?;
+    let colors: Vec<Rgb> = match (blocks, range) {
+        (Some(k), None) => {
+            println!("legend:");
+            for start in (0..count).step_by(k as usize) {
+                let (name, _) = PALETTE[(start / k) as usize % PALETTE.len()];
+                println!("  LEDs {:>3}-{:<3} {name}", start, (start + k - 1).min(count - 1));
+            }
+            (0..count).map(|i| PALETTE[(i / k) as usize % PALETTE.len()].1).collect()
+        }
+        (None, Some((a, b))) => {
+            let c = color.ok_or("--range needs --color")?;
+            (0..count).map(|i| if (a..=b).contains(&i) { c } else { Rgb::BLACK }).collect()
+        }
+        _ => return Err("give exactly one of --blocks or --range".into()),
+    };
+    if dry_run {
+        // Calibration as read from the user's controller (GRB); real runs use the live value.
+        println!("dry run, would send (fresh connection):");
+        for p in gigargb_core::Controller::dled1_packets_preview([2, 0, 1, 0], &colors) {
+            println!("  {}", hex(&p));
+        }
+        return Ok(());
+    }
+    let svc = DeviceService::start();
+    svc.call(move |c| c.set_dled1_leds(&colors)).map_err(|e| e.to_string())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("list") => list(),
         Some("set") => parse_opts(&args[1..]).and_then(set),
+        Some("leds") => leds(&args[1..]),
         Some("off") => parse_opts(&args[1..]).and_then(|o| {
             if o.color.is_some() {
                 return Err("off takes no --color".into());

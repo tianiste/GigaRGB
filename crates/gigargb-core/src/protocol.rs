@@ -167,6 +167,79 @@ pub fn effect_packet(zone: u8, effect: EffectType, color: Rgb, brightness: u8, s
     p
 }
 
+// ---------------------------------------------------------------- per-LED (ARGB)
+
+/// Per-LED data header for D_LED1.
+pub const DLED1_DIRECT: u8 = 0x58;
+/// Bit for D_LED1 in the `CC 32` built-in-effect-disable mask.
+pub const DLED1_DISABLE_BIT: u8 = 0x01;
+/// LEDs per `CC 58` packet (19 × 3 = 57 data bytes).
+pub const LEDS_PER_PACKET: usize = 19;
+
+/// LED count settings understood by `CC 34` (enum value, LED count).
+pub const LED_COUNT_STEPS: [(u8, u16); 5] = [(0, 32), (1, 64), (2, 256), (3, 512), (4, 1024)];
+
+/// Smallest LED-count enum value that covers `leds`.
+pub fn led_count_enum(leds: u16) -> u8 {
+    LED_COUNT_STEPS.iter().find(|(_, n)| *n >= leds).map_or(4, |(e, _)| *e)
+}
+
+/// `CC 34 b2 b3 b4`: LED count per ARGB header (enum values, low nibble = first header).
+/// Only D_LED1 exists on this board; the others are sent as 0 (= 32, the default).
+pub fn led_count_packet(dled1_enum: u8) -> Packet {
+    let mut p = blank();
+    p[1] = 0x34;
+    p[2] = dled1_enum & 0x0F;
+    p
+}
+
+/// `CC 32 mask 00`: headers in `mask` stop running their built-in effect and
+/// show per-LED data instead. `0` gives every header back to built-in effects.
+pub fn effect_disable_packet(mask: u8) -> Packet {
+    let mut p = blank();
+    p[1] = 0x32;
+    p[2] = mask;
+    p
+}
+
+/// Byte positions of (r, g, b) inside one LED's 3 bytes, from a calibration
+/// word (bytes: blue index, green index, red index, 0). Falls back to RGB if
+/// the calibration is missing or malformed.
+pub fn color_slots(cal: [u8; 4]) -> (usize, usize, usize) {
+    let (b, g, r) = (cal[0] as usize, cal[1] as usize, cal[2] as usize);
+    let mut seen = [false; 3];
+    for i in [r, g, b] {
+        if i > 2 || seen[i] {
+            return (0, 1, 2);
+        }
+        seen[i] = true;
+    }
+    (r, g, b)
+}
+
+/// `CC 58 off_lo off_hi count data…` packets for a whole ARGB strip.
+pub fn direct_packets(header: u8, cal: [u8; 4], colors: &[Rgb]) -> Vec<Packet> {
+    let (ri, gi, bi) = color_slots(cal);
+    colors
+        .chunks(LEDS_PER_PACKET)
+        .enumerate()
+        .map(|(n, chunk)| {
+            let mut p = blank();
+            p[1] = header;
+            let offset = (n * LEDS_PER_PACKET * 3) as u16;
+            p[2..4].copy_from_slice(&offset.to_le_bytes());
+            p[4] = (chunk.len() * 3) as u8;
+            for (i, c) in chunk.iter().enumerate() {
+                let o = 5 + i * 3;
+                p[o + ri] = c.r;
+                p[o + gi] = c.g;
+                p[o + bi] = c.b;
+            }
+            p
+        })
+        .collect()
+}
+
 /// Decoded `CC 60` info report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ControllerInfo {
@@ -255,6 +328,35 @@ mod tests {
         assert_eq!(p[11], 6);
         assert_eq!(u16::from_le_bytes([p[22], p[23]]), 30); // (1+1+10)*5/2
         assert_eq!(&p[30..32], &[7, 1]);
+    }
+
+    #[test]
+    fn direct_packets_grb_order_and_chunking() {
+        // D_LED1 calibration read from the user's controller: 02 00 01 00 = GRB.
+        let colors: Vec<Rgb> = (0..40).map(|i| Rgb::new(0x10 + i, 0x20, 0x30)).collect();
+        let pk = direct_packets(DLED1_DIRECT, [2, 0, 1, 0], &colors);
+        assert_eq!(pk.len(), 3);
+        assert_eq!(hex(&pk[0][..8]), "CC 58 00 00 39 20 10 30"); // G R B
+        assert_eq!(hex(&pk[1][..5]), "CC 58 39 00 39"); // offset 57
+        assert_eq!(hex(&pk[2][..8]), "CC 58 72 00 06 20 36 30"); // offset 114, 2 LEDs
+        assert!(pk[2][11..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn calibration_fallback() {
+        assert_eq!(color_slots([2, 1, 0, 0]), (0, 1, 2)); // RGB
+        assert_eq!(color_slots([0, 1, 2, 0]), (2, 1, 0)); // BGR
+        assert_eq!(color_slots([0, 0, 0, 0]), (0, 1, 2)); // missing -> RGB
+    }
+
+    #[test]
+    fn led_count_and_disable() {
+        assert_eq!(led_count_enum(20), 0);
+        assert_eq!(led_count_enum(33), 1);
+        assert_eq!(led_count_enum(64), 1);
+        assert_eq!(led_count_enum(65), 2);
+        assert_eq!(hex(&led_count_packet(1)[..5]), "CC 34 01 00 00");
+        assert_eq!(hex(&effect_disable_packet(1)[..4]), "CC 32 01 00");
     }
 
     #[test]

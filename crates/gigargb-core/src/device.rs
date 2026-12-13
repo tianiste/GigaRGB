@@ -1,5 +1,8 @@
 //! The controller: an open device plus its info report.
 
+use std::cell::Cell;
+use std::time::Duration;
+
 use crate::board::Zone;
 use crate::error::Result;
 use crate::hid::HidDevice;
@@ -24,9 +27,16 @@ impl ZoneSetting {
     }
 }
 
+/// Wait after changing the built-in-effect mask (from OpenRGB).
+const MASK_SETTLE: Duration = Duration::from_millis(50);
+
 pub struct Controller {
     dev: HidDevice,
     info: ControllerInfo,
+    /// Last `CC 32` mask sent; None = unknown (send before first use).
+    disable_mask: Cell<Option<u8>>,
+    /// Last D_LED1 count enum sent; None = unknown.
+    dled1_count: Cell<Option<u8>>,
 }
 
 impl Controller {
@@ -35,7 +45,7 @@ impl Controller {
         let dev = HidDevice::open_controller()?;
         dev.set_feature(&protocol::info_request())?;
         let info = protocol::parse_info(&dev.get_feature()?);
-        Ok(Controller { dev, info })
+        Ok(Controller { dev, info, disable_mask: Cell::new(None), dled1_count: Cell::new(None) })
     }
 
     pub fn info(&self) -> &ControllerInfo {
@@ -46,11 +56,59 @@ impl Controller {
         self.dev.path()
     }
 
-    /// Writes one effect packet per zone, then a single apply.
+    fn set_disable_mask(&self, mask: u8) -> Result<()> {
+        if self.disable_mask.get() == Some(mask) {
+            return Ok(());
+        }
+        self.disable_mask.set(None);
+        self.dev.set_feature(&protocol::effect_disable_packet(mask))?;
+        std::thread::sleep(MASK_SETTLE);
+        self.disable_mask.set(Some(mask));
+        Ok(())
+    }
+
+    /// Writes one effect packet per zone, then a single apply. Hands every
+    /// header back to built-in effects first, unless this connection already
+    /// did (a previous run may have left D_LED1 in per-LED mode).
     pub fn apply(&self, settings: &[(Zone, ZoneSetting)]) -> Result<()> {
+        self.set_disable_mask(0)?;
         for (zone, s) in settings {
             self.dev.set_feature(&protocol::effect_packet(zone.index, s.effect, s.color, s.brightness, s.speed))?;
         }
         self.dev.set_feature(&protocol::apply_all())
+    }
+
+    /// Sets the D_LED1 LED count (rounded up to 32/64/256/512/1024).
+    /// It controls how long the built-in wave/cycle patterns are.
+    pub fn set_dled1_count(&self, leds: u16) -> Result<()> {
+        let want = protocol::led_count_enum(leds);
+        if self.dled1_count.get() == Some(want) {
+            return Ok(());
+        }
+        self.dled1_count.set(None);
+        self.dev.set_feature(&protocol::led_count_packet(want))?;
+        self.dled1_count.set(Some(want));
+        Ok(())
+    }
+
+    /// Shows one color per LED on D_LED1 (built-in effect off for that header).
+    /// `colors.len()` is the chain length; the LED count is raised if needed.
+    pub fn set_dled1_leds(&self, colors: &[Rgb]) -> Result<()> {
+        self.set_dled1_count(colors.len() as u16)?;
+        self.set_disable_mask(protocol::DLED1_DISABLE_BIT)?;
+        for p in protocol::direct_packets(protocol::DLED1_DIRECT, self.info.cal_strip0, colors) {
+            self.dev.set_feature(&p)?;
+        }
+        Ok(())
+    }
+
+    /// Packets `set_dled1_leds` would send from a fresh connection (for dry runs).
+    pub fn dled1_packets_preview(cal: [u8; 4], colors: &[Rgb]) -> Vec<protocol::Packet> {
+        let mut v = vec![
+            protocol::led_count_packet(protocol::led_count_enum(colors.len() as u16)),
+            protocol::effect_disable_packet(protocol::DLED1_DISABLE_BIT),
+        ];
+        v.extend(protocol::direct_packets(protocol::DLED1_DIRECT, cal, colors));
+        v
     }
 }

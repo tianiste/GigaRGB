@@ -5,7 +5,7 @@ mod log;
 use std::sync::{Arc, Mutex};
 
 use gigargb_core::board::{self, ZONES, ZoneKind};
-use gigargb_core::protocol::{EffectType, Rgb, SPEED_MAX, SPEED_MIN};
+use gigargb_core::protocol::{EffectType, LED_COUNT_STEPS, Rgb, SPEED_MAX, SPEED_MIN};
 use gigargb_core::{DeviceService, Zone, ZoneSetting};
 use serde::{Deserialize, Serialize};
 
@@ -20,11 +20,18 @@ struct ZoneDto {
     brightness: u8,
     /// 1..=10
     speed: u8,
+    /// LED count, ARGB zones only (32/64/256/512/1024).
+    #[serde(default = "default_leds")]
+    leds: u16,
+}
+
+fn default_leds() -> u16 {
+    32
 }
 
 impl ZoneDto {
     fn default_for(z: &Zone) -> Self {
-        ZoneDto { id: z.id.into(), effect: "static".into(), color: "ffffff".into(), brightness: 100, speed: 5 }
+        ZoneDto { id: z.id.into(), effect: "static".into(), color: "ffffff".into(), brightness: 100, speed: 5, leds: 32 }
     }
 
     fn to_core(&self) -> Result<(Zone, ZoneSetting), String> {
@@ -64,6 +71,7 @@ struct UiState {
     zones: Vec<ZoneInfo>,
     effects: Vec<EffectInfo>,
     settings: Vec<ZoneDto>,
+    led_counts: Vec<u16>,
 }
 
 struct AppState {
@@ -100,6 +108,7 @@ fn get_state(state: tauri::State<'_, AppState>) -> UiState {
             .map(|e| EffectInfo { id: e.id(), label: effect_label(*e), uses_color: e.uses_color(), uses_speed: e.uses_speed() })
             .collect(),
         settings: state.settings.lock().unwrap().clone(),
+        led_counts: LED_COUNT_STEPS.iter().map(|(_, n)| *n).collect(),
     }
 }
 
@@ -107,6 +116,12 @@ fn get_state(state: tauri::State<'_, AppState>) -> UiState {
 #[tauri::command]
 async fn apply(state: tauri::State<'_, AppState>, settings: Vec<ZoneDto>) -> Result<(), String> {
     let core: Vec<(Zone, ZoneSetting)> = settings.iter().map(ZoneDto::to_core).collect::<Result<_, _>>()?;
+    // D_LED1 is the only ARGB header on this board.
+    let dled1_leds = settings
+        .iter()
+        .zip(&core)
+        .find(|(_, (z, _))| z.kind == ZoneKind::Argb5V)
+        .map(|(s, _)| s.leds.clamp(1, 1024));
     {
         let mut cur = state.settings.lock().unwrap();
         for s in &settings {
@@ -116,7 +131,14 @@ async fn apply(state: tauri::State<'_, AppState>, settings: Vec<ZoneDto>) -> Res
         }
     }
     let svc = state.svc.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || svc.call(move |c| c.apply(&core)))
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        svc.call(move |c| {
+            if let Some(n) = dled1_leds {
+                c.set_dled1_count(n)?;
+            }
+            c.apply(&core)
+        })
+    })
         .await
         .map_err(|e| format!("internal error: {e}"))?;
     result.map_err(|e| {

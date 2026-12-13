@@ -1,10 +1,10 @@
-//! gigargb: tiny debugging CLI over gigargb-core.
+﻿//! gigargb: tiny debugging CLI over gigargb-core.
 
 use std::process::ExitCode;
 
 use gigargb_core::board::{self, ZONES};
 use gigargb_core::protocol::{self, EffectType, Rgb, SPEED_MAX, SPEED_MIN};
-use gigargb_core::{DeviceService, Zone, ZoneSetting};
+use gigargb_core::{Controller, DeviceService, Keyboard, Zone, ZoneSetting};
 
 const USAGE: &str = "\
 usage:
@@ -15,6 +15,11 @@ usage:
   gigargb leds --count N (--blocks K | --range A-B --color RRGGBB) [--dry-run]
               per-LED colors on D_LED1 (for mapping segments). --blocks paints
               blocks of K LEDs in a fixed palette; --range lights LEDs A..=B only.
+
+  keyboard (Razer Huntsman V2 Tenkeyless):
+  gigargb kb info
+  gigargb kb set [--effect static|breathing|cycle|wave] [--color RRGGBB] [--brightness 0-100] [--dry-run]
+  gigargb kb off [--dry-run]
 
   --color is required for static and breathing. --speed: 1 slowest, 10 fastest (default 5).";
 
@@ -82,7 +87,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
 fn hex(p: &[u8]) -> String {
     let last = p.iter().rposition(|&b| b != 0).map_or(4, |i| (i + 1).max(4));
     let s: Vec<String> = p[..last].iter().map(|b| format!("{b:02X}")).collect();
-    format!("{} …", s.join(" "))
+    format!("{} â€¦", s.join(" "))
 }
 
 fn write(settings: Vec<(Zone, ZoneSetting)>, dry_run: bool) -> Result<(), String> {
@@ -95,12 +100,12 @@ fn write(settings: Vec<(Zone, ZoneSetting)>, dry_run: bool) -> Result<(), String
         println!("  apply  {}", hex(&protocol::apply_all()));
         return Ok(());
     }
-    let svc = DeviceService::start();
+    let svc = DeviceService::<Controller>::start("mb");
     svc.call(move |c| c.apply(&settings)).map_err(|e| e.to_string())
 }
 
 fn list() -> Result<(), String> {
-    let svc = DeviceService::start();
+    let svc = DeviceService::<Controller>::start("mb");
     let (info, path) = svc.call(|c| Ok((c.info().clone(), c.path().to_owned()))).map_err(|e| e.to_string())?;
     println!("controller: {} (firmware {})", info.name, info.firmware_string());
     println!("path:       {path}");
@@ -177,13 +182,63 @@ fn leds(args: &[String]) -> Result<(), String> {
     if dry_run {
         // Calibration as read from the user's controller (GRB); real runs use the live value.
         println!("dry run, would send (fresh connection):");
-        for p in gigargb_core::Controller::dled1_packets_preview([2, 0, 1, 0], &colors) {
+        for p in Controller::dled1_packets_preview([2, 0, 1, 0], &colors) {
             println!("  {}", hex(&p));
         }
         return Ok(());
     }
-    let svc = DeviceService::start();
+    let svc = DeviceService::<Controller>::start("mb");
     svc.call(move |c| c.set_dled1_leds(&colors)).map_err(|e| e.to_string())
+}
+
+fn hex_all(p: &[u8]) -> String {
+    let last = p[..89].iter().rposition(|&b| b != 0).unwrap_or(8).max(8);
+    let s: Vec<String> = p[..=last].iter().map(|b| format!("{b:02X}")).collect();
+    format!("{} … {:02X} {:02X}", s.join(" "), p[89], p[90])
+}
+
+fn kb(args: &[String]) -> Result<(), String> {
+    use gigargb_core::razer::{self, Direction, Effect};
+    let svc = || DeviceService::<Keyboard>::start("kb");
+    match args.first().map(String::as_str) {
+        Some("info") => {
+            let (fw, path) = svc().call(|k| Ok((k.firmware_string(), k.path().to_owned()))).map_err(|e| e.to_string())?;
+            println!("keyboard: Razer Huntsman V2 Tenkeyless (firmware {fw})");
+            println!("path:     {path}");
+            Ok(())
+        }
+        Some(cmd @ ("set" | "off")) => {
+            let o = parse_opts(&args[1..])?;
+            let s = if cmd == "off" {
+                ZoneSetting::OFF
+            } else {
+                let color = match (o.effect.uses_color(), o.color) {
+                    (true, Some(c)) => c,
+                    (true, None) => return Err(format!("{} needs --color RRGGBB", o.effect.id())),
+                    (false, Some(_)) => return Err(format!("{} ignores --color; leave it out", o.effect.id())),
+                    (false, None) => Rgb::BLACK,
+                };
+                ZoneSetting { effect: o.effect, color, brightness: o.brightness, speed: o.speed }
+            };
+            if o.dry_run {
+                let e = match s.effect {
+                    EffectType::Off => Effect::Off,
+                    EffectType::Static => Effect::Static(s.color),
+                    EffectType::Pulse => Effect::Breathing(s.color),
+                    EffectType::ColorCycle => Effect::Spectrum,
+                    EffectType::Wave => Effect::Wave(Direction::LeftToRight),
+                };
+                println!("dry run, would send (each answered with a status read):");
+                println!("  effect     {}", hex_all(&razer::effect(e)));
+                if s.effect != EffectType::Off {
+                    println!("  brightness {}", hex_all(&razer::brightness(s.brightness)));
+                }
+                return Ok(());
+            }
+            svc().call(move |k| k.apply(&s)).map_err(|e| e.to_string())
+        }
+        _ => Err("usage: gigargb kb info | set … | off".into()),
+    }
 }
 
 fn main() -> ExitCode {
@@ -192,6 +247,7 @@ fn main() -> ExitCode {
         Some("list") => list(),
         Some("set") => parse_opts(&args[1..]).and_then(set),
         Some("leds") => leds(&args[1..]),
+        Some("kb") => kb(&args[1..]),
         Some("off") => parse_opts(&args[1..]).and_then(|o| {
             if o.color.is_some() {
                 return Err("off takes no --color".into());

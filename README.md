@@ -35,6 +35,17 @@ One window: zones on the left; effect, color, brightness and speed on the right.
 Every change goes to the hardware immediately. Effects run in the controller, so
 they keep going after the app is closed.
 
+Tray: closing the window keeps GigaRGB in the tray (the window and WebView2
+are fully closed, ~30 MB RAM, no polling). Left-click the icon to open it;
+right-click for profiles, "Start with Windows" and Quit. Startup with Windows
+uses a per-user `HKCU\...\Run` entry and starts with `--tray` (no window).
+After sleep/resume, or when the controller reconnects, the current settings
+are re-applied automatically.
+
+Install (portable): copy `target\release\gigargb-app.exe` (and optionally
+`gigargb.exe`) to `%LOCALAPPDATA%\Programs\GigaRGB\` and run it from there, so
+the startup entry points at a stable path.
+
 Profiles: the bar at the top saves/loads named profiles to
 `%APPDATA%\GigaRGB\profiles.json`. The one marked ★ ("Apply at startup") is
 written to the hardware when the app starts.

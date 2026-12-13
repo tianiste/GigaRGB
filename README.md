@@ -1,4 +1,4 @@
-# GigaRGB
+﻿# GigaRGB
 
 Small, reliable RGB controller for a Gigabyte **B450 GAMING X** (ITE IT8297 RGB
 controller, USB VID 048D PID 8297). Talks to the controller over USB HID, no
@@ -34,6 +34,10 @@ target\release\gigargb-app.exe
 One window: zones on the left; effect, color, brightness and speed on the right.
 Every change goes to the hardware immediately. Effects run in the controller, so
 they keep going after the app is closed.
+
+Profiles: the bar at the top saves/loads named profiles to
+`%APPDATA%\GigaRGB\profiles.json`. The one marked ★ ("Apply at startup") is
+written to the hardware when the app starts.
 
 ## CLI
 ```powershell

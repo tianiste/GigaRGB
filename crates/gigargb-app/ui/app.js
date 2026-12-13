@@ -4,29 +4,32 @@ const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
 let zones = [];      // [{id, name, kind}]
 let effects = [];    // [{id, label, uses_color, uses_speed}]
-let settings = {};   // id -> {id, effect, color, brightness, speed}
+let settings = {};   // id -> {id, effect, color, brightness, speed, leds}
+let profiles = { names: [], default: null, active: null };
+let modified = false;
 let selected = null;
 
 // ---- hardware writes: one in flight, latest pending wins (no flooding while dragging)
-let inFlight = false;
 let pending = null;
+let pumping = null; // Promise while a write loop runs
 function send(list) {
   pending = list;
-  if (!inFlight) pump();
+  if (!pumping) pumping = pump().finally(() => (pumping = null));
 }
 async function pump() {
   while (pending) {
     const list = pending;
     pending = null;
-    inFlight = true;
     try {
       await invoke("apply", { settings: list });
       setStatus("");
     } catch (e) {
       setStatus(String(e), true);
     }
-    inFlight = false;
   }
+}
+async function idle() {
+  while (pumping) await pumping;
 }
 
 function setStatus(text, isError = false) {
@@ -46,6 +49,7 @@ function swatchStyle(s) {
   return "#" + s.color;
 }
 
+// ---- rendering
 function renderZones() {
   const ul = $("zones");
   ul.replaceChildren();
@@ -71,6 +75,12 @@ function renderZones() {
   }
 }
 
+function toggleRow(id, enabled) {
+  const row = $(id);
+  row.classList.toggle("disabled", !enabled);
+  row.querySelectorAll("input").forEach((i) => (i.disabled = !enabled));
+}
+
 function renderEditor() {
   const s = settings[selected];
   const e = effectInfo(s.effect);
@@ -92,10 +102,27 @@ function renderEditor() {
   $("leds").value = String(s.leds);
 }
 
-function toggleRow(id, enabled) {
-  const row = $(id);
-  row.classList.toggle("disabled", !enabled);
-  row.querySelectorAll("input").forEach((i) => (i.disabled = !enabled));
+function renderProfiles() {
+  const sel = $("profile");
+  sel.replaceChildren();
+  if (!profiles.active) {
+    const o = document.createElement("option");
+    o.value = "";
+    o.textContent = "(unsaved)";
+    sel.append(o);
+  }
+  for (const n of profiles.names) {
+    const o = document.createElement("option");
+    o.value = n;
+    o.textContent = n === profiles.default ? `${n} ★` : n;
+    sel.append(o);
+  }
+  sel.value = profiles.active ?? "";
+  $("modified").hidden = !(modified && profiles.active);
+  $("delete").disabled = !profiles.active;
+  $("is-default").disabled = !profiles.active;
+  $("is-default").checked = !!profiles.active && profiles.active === profiles.default;
+  resetDelete();
 }
 
 function select(id) {
@@ -104,12 +131,68 @@ function select(id) {
   renderEditor();
 }
 
+// ---- state from the backend
+async function refresh() {
+  const st = await invoke("get_state");
+  zones = st.zones;
+  effects = st.effects;
+  settings = {};
+  for (const s of st.settings) settings[s.id] = s;
+  profiles = st.profiles;
+  if (!selected || !settings[selected]) selected = zones[0].id;
+  renderZones();
+  renderEditor();
+  renderProfiles();
+  return st;
+}
+
 // Any edit applies instantly to the selected zone.
 function edit(patch) {
   Object.assign(settings[selected], patch);
+  markModified();
   renderZones();
   renderEditor();
   send([{ ...settings[selected] }]);
+}
+
+function markModified() {
+  if (!modified) {
+    modified = true;
+    renderProfiles();
+  }
+}
+
+// ---- profile actions
+async function run(action) {
+  try {
+    await action();
+  } catch (e) {
+    setStatus(String(e), true);
+  }
+}
+
+async function saveAs(name) {
+  await idle(); // make sure the backend has every edit before saving
+  await invoke("save_profile", { name });
+  modified = false;
+  await refresh();
+  setStatus(`Saved “${profiles.active}”`);
+}
+
+let deleteArmed = null;
+function resetDelete() {
+  clearTimeout(deleteArmed);
+  deleteArmed = null;
+  $("delete").textContent = "Delete";
+  $("delete").classList.remove("danger");
+}
+
+function showSaveAs(show) {
+  $("save-as-bar").hidden = !show;
+  if (show) {
+    $("new-name").value = "";
+    $("new-name").focus();
+  }
 }
 
 function wire() {
@@ -127,18 +210,82 @@ function wire() {
     const src = settings[selected];
     // LED count is a property of the header, not of the look: keep each zone's own.
     for (const z of zones) settings[z.id] = { ...src, id: z.id, leds: settings[z.id].leds };
+    markModified();
     renderZones();
     send(zones.map((z) => ({ ...settings[z.id] })));
   });
+
+  $("profile").addEventListener("change", (ev) =>
+    run(async () => {
+      const name = ev.target.value;
+      if (!name) return;
+      await idle();
+      try {
+        await invoke("load_profile", { name });
+        setStatus("");
+      } finally {
+        modified = false;
+        await refresh();
+      }
+    })
+  );
+  $("save").addEventListener("click", () =>
+    run(async () => {
+      if (profiles.active) await saveAs(profiles.active);
+      else showSaveAs(true);
+    })
+  );
+  $("save-as").addEventListener("click", () => showSaveAs(true));
+  $("save-as-cancel").addEventListener("click", () => showSaveAs(false));
+  const submitName = () =>
+    run(async () => {
+      const name = $("new-name").value.trim();
+      if (!name) return $("new-name").focus();
+      if (profiles.names.includes(name) && name !== profiles.active) {
+        setStatus(`“${name}” exists; Save as again to overwrite`, true);
+        if ($("new-name").dataset.confirm !== name) {
+          $("new-name").dataset.confirm = name;
+          return;
+        }
+      }
+      delete $("new-name").dataset.confirm;
+      await saveAs(name);
+      showSaveAs(false);
+    });
+  $("save-as-ok").addEventListener("click", submitName);
+  $("new-name").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") submitName();
+    if (ev.key === "Escape") showSaveAs(false);
+  });
+  $("delete").addEventListener("click", () =>
+    run(async () => {
+      if (!profiles.active) return;
+      if (!deleteArmed) {
+        // Two-step delete: first click arms, second click within 3 s deletes.
+        $("delete").textContent = "Confirm delete";
+        $("delete").classList.add("danger");
+        deleteArmed = setTimeout(resetDelete, 3000);
+        return;
+      }
+      const name = profiles.active;
+      resetDelete();
+      await invoke("delete_profile", { name });
+      await refresh();
+      setStatus(`Deleted “${name}”`);
+    })
+  );
+  $("is-default").addEventListener("change", (ev) =>
+    run(async () => {
+      await invoke("set_default_profile", { name: ev.target.checked ? profiles.active : null });
+      await refresh();
+    })
+  );
 }
 
 async function init() {
   const st = await invoke("get_state");
-  zones = st.zones;
-  effects = st.effects;
-  for (const s of st.settings) settings[s.id] = s;
   const sel = $("effect");
-  for (const e of effects) {
+  for (const e of st.effects) {
     const o = document.createElement("option");
     o.value = e.id;
     o.textContent = e.label;
@@ -151,7 +298,8 @@ async function init() {
     $("leds").append(o);
   }
   wire();
-  select(zones[0].id);
+  const s = await refresh();
+  if (s.error) setStatus(s.error, true);
 }
 
 init().catch((e) => setStatus(String(e), true));

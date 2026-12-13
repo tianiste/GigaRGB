@@ -31,7 +31,23 @@ body { background: var(--bg); color: var(--text); display: flex; flex-direction:
 header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; }
 h1 { font-size: 18px; font-weight: 600; margin: 0; }
 h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 8px; text-transform: uppercase; letter-spacing: .04em; }
-.status { margin-left: auto; color: var(--muted); font-size: 13px; }
+.status { margin-left: auto; color: var(--muted); font-size: 13px; text-align: right; }
+.profiles { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.profiles > label:first-child { color: var(--muted); }
+.profiles select { min-width: 150px; }
+.modified { color: var(--muted); font-size: 12px; font-style: italic; }
+.check { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+header button, .save-as-bar button:not(.primary) {
+  font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--border);
+  border-radius: 4px; padding: 4px 10px; cursor: pointer;
+}
+header button:hover:not(:disabled), .save-as-bar button:not(.primary):hover { background: var(--hover); }
+header button:disabled { opacity: .45; cursor: default; }
+header button.danger { color: var(--error); border-color: var(--error); }
+.save-as-bar { display: flex; gap: 8px; align-items: center; padding: 0 20px 12px; }
+.save-as-bar[hidden] { display: none; }
+.save-as-bar input { width: 220px; }
+button.primary.small { margin: 0; padding: 5px 14px; font-weight: 600; }
 .status.error { color: var(--error); }
 main { flex: 1; display: grid; grid-template-columns: 240px 1fr; gap: 12px; padding: 0 20px 20px; min-height: 0; }
 nav, #editor { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }

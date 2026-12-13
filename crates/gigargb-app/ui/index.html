@@ -9,8 +9,22 @@
 <body>
 <header>
   <h1>GigaRGB</h1>
+  <div class="profiles">
+    <label for="profile">Profile</label>
+    <select id="profile"></select>
+    <span id="modified" class="modified" hidden>modified</span>
+    <button id="save">Save</button>
+    <button id="save-as">Save as…</button>
+    <button id="delete">Delete</button>
+    <label class="check"><input type="checkbox" id="is-default"> Apply at startup</label>
+  </div>
   <span id="status" class="status" role="status"></span>
 </header>
+<div id="save-as-bar" class="save-as-bar" hidden>
+  <input type="text" id="new-name" placeholder="Profile name" maxlength="40" spellcheck="false">
+  <button id="save-as-ok" class="primary small">Save</button>
+  <button id="save-as-cancel">Cancel</button>
+</div>
 <main>
   <nav aria-label="Zones">
     <h2>Zones</h2>

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod log;
+mod profiles;
 
 use std::sync::{Arc, Mutex};
 
@@ -9,9 +10,9 @@ use gigargb_core::protocol::{EffectType, LED_COUNT_STEPS, Rgb, SPEED_MAX, SPEED_
 use gigargb_core::{DeviceService, Zone, ZoneSetting};
 use serde::{Deserialize, Serialize};
 
-/// One zone's setting as the UI sees it.
-#[derive(Serialize, Deserialize, Clone, Debug)]
-struct ZoneDto {
+/// One zone's setting as the UI and profiles see it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ZoneDto {
     id: String,
     effect: String,
     /// "rrggbb"
@@ -51,6 +52,36 @@ impl ZoneDto {
     }
 }
 
+/// One entry per board zone, in board order: known ids taken from `list`,
+/// missing ones filled with defaults, unknown ones dropped.
+fn normalize(list: &[ZoneDto]) -> Vec<ZoneDto> {
+    ZONES
+        .iter()
+        .map(|z| list.iter().find(|s| s.id == z.id && s.to_core().is_ok()).cloned().unwrap_or_else(|| ZoneDto::default_for(z)))
+        .collect()
+}
+
+/// Writes zone settings to the hardware (blocking; runs on the device thread).
+fn write_hw(svc: &DeviceService, settings: &[ZoneDto]) -> Result<(), String> {
+    let core: Vec<(Zone, ZoneSetting)> = settings.iter().map(ZoneDto::to_core).collect::<Result<_, _>>()?;
+    // D_LED1 is the only ARGB header on this board.
+    let dled1_leds = settings
+        .iter()
+        .zip(&core)
+        .find(|(_, (z, _))| z.kind == ZoneKind::Argb5V)
+        .map(|(s, _)| s.leds.clamp(1, 1024));
+    svc.call(move |c| {
+        if let Some(n) = dled1_leds {
+            c.set_dled1_count(n)?;
+        }
+        c.apply(&core)
+    })
+    .map_err(|e| {
+        log::write(&format!("write failed: {e}"));
+        e.to_string()
+    })
+}
+
 #[derive(Serialize)]
 struct ZoneInfo {
     id: &'static str,
@@ -67,16 +98,44 @@ struct EffectInfo {
 }
 
 #[derive(Serialize)]
+struct ProfilesInfo {
+    names: Vec<String>,
+    default: Option<String>,
+    active: Option<String>,
+}
+
+#[derive(Serialize)]
 struct UiState {
     zones: Vec<ZoneInfo>,
     effects: Vec<EffectInfo>,
     settings: Vec<ZoneDto>,
     led_counts: Vec<u16>,
+    profiles: ProfilesInfo,
+    /// Last hardware error, if the most recent write failed (e.g. at startup).
+    error: Option<String>,
 }
 
-struct AppState {
+pub struct AppState {
     svc: Arc<DeviceService>,
     settings: Mutex<Vec<ZoneDto>>,
+    store: Mutex<profiles::Store>,
+    active: Mutex<Option<String>>,
+    last_error: Mutex<Option<String>>,
+}
+
+impl AppState {
+    fn profiles_info(&self) -> ProfilesInfo {
+        let store = self.store.lock().unwrap();
+        ProfilesInfo {
+            names: store.profiles.keys().cloned().collect(),
+            default: store.default.clone(),
+            active: self.active.lock().unwrap().clone(),
+        }
+    }
+
+    fn set_result(&self, r: &Result<(), String>) {
+        *self.last_error.lock().unwrap() = r.as_ref().err().cloned();
+    }
 }
 
 fn effect_label(e: EffectType) -> &'static str {
@@ -109,19 +168,26 @@ fn get_state(state: tauri::State<'_, AppState>) -> UiState {
             .collect(),
         settings: state.settings.lock().unwrap().clone(),
         led_counts: LED_COUNT_STEPS.iter().map(|(_, n)| *n).collect(),
+        profiles: state.profiles_info(),
+        error: state.last_error.lock().unwrap().clone(),
     }
+}
+
+async fn write_async(state: &AppState, settings: Vec<ZoneDto>) -> Result<(), String> {
+    let svc = state.svc.clone();
+    let r = tauri::async_runtime::spawn_blocking(move || write_hw(&svc, &settings))
+        .await
+        .map_err(|e| format!("internal error: {e}"))?;
+    state.set_result(&r);
+    r
 }
 
 /// Writes the given zone settings to the hardware and remembers them.
 #[tauri::command]
 async fn apply(state: tauri::State<'_, AppState>, settings: Vec<ZoneDto>) -> Result<(), String> {
-    let core: Vec<(Zone, ZoneSetting)> = settings.iter().map(ZoneDto::to_core).collect::<Result<_, _>>()?;
-    // D_LED1 is the only ARGB header on this board.
-    let dled1_leds = settings
-        .iter()
-        .zip(&core)
-        .find(|(_, (z, _))| z.kind == ZoneKind::Argb5V)
-        .map(|(s, _)| s.leds.clamp(1, 1024));
+    for s in &settings {
+        s.to_core()?;
+    }
     {
         let mut cur = state.settings.lock().unwrap();
         for s in &settings {
@@ -130,32 +196,115 @@ async fn apply(state: tauri::State<'_, AppState>, settings: Vec<ZoneDto>) -> Res
             }
         }
     }
-    let svc = state.svc.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        svc.call(move |c| {
-            if let Some(n) = dled1_leds {
-                c.set_dled1_count(n)?;
-            }
-            c.apply(&core)
-        })
-    })
-        .await
-        .map_err(|e| format!("internal error: {e}"))?;
-    result.map_err(|e| {
-        log::write(&format!("apply failed: {e}"));
-        e.to_string()
-    })
+    write_async(&state, settings).await
+}
+
+/// Loads a profile into the editor and writes it to the hardware.
+/// The profile is loaded even if the hardware write fails; the error is returned.
+#[tauri::command]
+async fn load_profile(state: tauri::State<'_, AppState>, name: String) -> Result<(), String> {
+    let list = {
+        let store = state.store.lock().unwrap();
+        normalize(store.profiles.get(&name).ok_or(format!("no profile named '{name}'"))?)
+    };
+    *state.settings.lock().unwrap() = list.clone();
+    *state.active.lock().unwrap() = Some(name);
+    write_async(&state, list).await
+}
+
+/// Saves the current settings under `name` (creates or overwrites).
+#[tauri::command]
+fn save_profile(state: tauri::State<'_, AppState>, name: String) -> Result<(), String> {
+    let name = profiles::clean_name(&name)?;
+    let current = state.settings.lock().unwrap().clone();
+    let mut store = state.store.lock().unwrap();
+    let mut next = store.clone();
+    next.profiles.insert(name.clone(), current);
+    if next.default.is_none() {
+        next.default = Some(name.clone()); // first profile becomes the startup default
+    }
+    profiles::save(&next)?;
+    *store = next;
+    *state.active.lock().unwrap() = Some(name);
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_profile(state: tauri::State<'_, AppState>, name: String) -> Result<(), String> {
+    let mut store = state.store.lock().unwrap();
+    let mut next = store.clone();
+    if next.profiles.remove(&name).is_none() {
+        return Err(format!("no profile named '{name}'"));
+    }
+    if next.default.as_deref() == Some(name.as_str()) {
+        next.default = None;
+    }
+    profiles::save(&next)?;
+    *store = next;
+    let mut active = state.active.lock().unwrap();
+    if active.as_deref() == Some(name.as_str()) {
+        *active = None;
+    }
+    Ok(())
+}
+
+/// Makes `name` the startup profile, or clears it with `None`.
+#[tauri::command]
+fn set_default_profile(state: tauri::State<'_, AppState>, name: Option<String>) -> Result<(), String> {
+    let mut store = state.store.lock().unwrap();
+    if let Some(n) = &name {
+        if !store.profiles.contains_key(n) {
+            return Err(format!("no profile named '{n}'"));
+        }
+    }
+    let mut next = store.clone();
+    next.default = name;
+    profiles::save(&next)?;
+    *store = next;
+    Ok(())
 }
 
 fn main() {
     log::write("GigaRGB starting");
+    let store = profiles::load();
+    let startup = store.default.as_ref().and_then(|d| store.profiles.get(d).map(|p| (d.clone(), normalize(p))));
+    let (settings, active) = match &startup {
+        Some((name, list)) => (list.clone(), Some(name.clone())),
+        None => (ZONES.iter().map(ZoneDto::default_for).collect(), None),
+    };
     let state = AppState {
         svc: Arc::new(DeviceService::start()),
-        settings: Mutex::new(ZONES.iter().map(ZoneDto::default_for).collect()),
+        settings: Mutex::new(settings),
+        store: Mutex::new(store),
+        active: Mutex::new(active),
+        last_error: Mutex::new(None),
     };
     let result = tauri::Builder::default()
         .manage(state)
-        .invoke_handler(tauri::generate_handler![get_state, apply])
+        .setup(move |app| {
+            // Apply the default profile in the background; the window opens at once.
+            if let Some((name, list)) = startup {
+                let handle = tauri::Manager::app_handle(app).clone();
+                std::thread::spawn(move || {
+                    let st = tauri::Manager::state::<AppState>(&handle);
+                    let r = write_hw(&st.svc, &list);
+                    log::write(&match &r {
+                        Ok(()) => format!("applied startup profile '{name}'"),
+                        Err(e) => format!("startup profile '{name}' not applied: {e}"),
+                    });
+                    st.set_result(&r);
+                });
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            apply,
+            load_profile,
+            save_profile,
+            delete_profile,
+            set_default_profile
+        ])
         .run(tauri::generate_context!());
     if let Err(e) = result {
         log::write(&format!("fatal: {e}"));

@@ -12,7 +12,7 @@ I'd rather have 5 features that always work than 50 that sometimes do.
   as two HID collections (COL01, COL02); work out which one takes the RGB
   feature reports before writing anything.
 - Keyboard: Razer Huntsman V2 Tenkeyless (USB 1532:026B), wired.
-- Mouse: Logitech, wireless via LIGHTSPEED receiver (USB 046D:C539); exact model to confirm.
+- Mouse: Logitech G502 LIGHTSPEED, wireless via LIGHTSPEED receiver (USB 046D:C539).
 - Headset: SteelSeries (USB 1038:12AA); not in scope.
 - Unknown USB device 23C5:1478; not in scope until identified.
 - RAM: skip for now
@@ -36,7 +36,7 @@ I'd rather have 5 features that always work than 50 that sometimes do.
 6. **Peripherals**, only after 1–5 work: my own mouse and keyboard over USB HID,
    each added by exact VID/PID to the allowlist (no scanning for "any" mouse or
    keyboard). Keyboard first: Razer Huntsman V2 Tenkeyless (1532:026B). Then the
-   mouse behind the Logitech LIGHTSPEED receiver (046D:C539; model to confirm).
+   Logitech G502 LIGHTSPEED mouse behind its LIGHTSPEED receiver (046D:C539).
    Same rules as the motherboard: research the protocol, show the packets, wait
    for my OK before the first write; Razer Synapse / Logitech G Hub closed.
    Wireless mouse settings are re-applied when it wakes or reconnects.

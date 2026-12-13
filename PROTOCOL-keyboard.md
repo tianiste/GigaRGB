@@ -93,3 +93,6 @@ C. off:
   (`HKCU\Software\Microsoft\Lighting\Devices\HID#VID_1532&PID_026B&MI_04&Col01#…\AmbientLightingEnabled = 0`).
 - 2026-12-13 static red (B): status ok, echo ok, **keyboard showed red** (RGB order confirmed, §5.2).
   Windows didn't repaint it, so the registry switch took effect.
+- 2026-12-13 via `gigargb kb` (status read back on every command, all ok), user confirmed each:
+  breathing green ✓, spectrum cycle ✓, wave with direction `01` = **left to right** ✓ (§5.4),
+  static white + brightness `80` = visibly dimmer ✓, off ✓.

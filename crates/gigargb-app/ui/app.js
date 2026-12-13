@@ -300,6 +300,12 @@ async function init() {
   wire();
   const s = await refresh();
   if (s.error) setStatus(s.error, true);
+  // Backend changes: tray profile switch, startup apply, resume, (dis)connect.
+  await window.__TAURI__.event.listen("state-changed", async () => {
+    if (pumping) return; // our own edits are in flight; the backend already has them
+    const st = await refresh();
+    setStatus(st.error ?? "", !!st.error);
+  });
 }
 
 init().catch((e) => setStatus(String(e), true));

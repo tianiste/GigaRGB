@@ -8,6 +8,8 @@ gigargb-core = { version = "0.1.0", path = "../gigargb-core" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tauri = { version = "2.13.1", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2.5.5"
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Power", "Win32_UI_WindowsAndMessaging", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_HumanInterfaceDevice", "Win32_System_Registry"] }
 
 [build-dependencies]
 tauri-build = "2.8.1"

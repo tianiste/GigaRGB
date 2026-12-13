@@ -1,8 +1,8 @@
-"use strict";
+﻿"use strict";
 const { invoke } = window.__TAURI__.core;
 
 const $ = (id) => document.getElementById(id);
-let zones = [];      // [{id, name, kind}]
+let zones = [];      // [{id, name, kind, has_speed}]
 let effects = [];    // [{id, label, uses_color, uses_speed}]
 let settings = {};   // id -> {id, effect, color, brightness, speed, leds}
 let profiles = { names: [], default: null, active: null };
@@ -77,8 +77,8 @@ function renderZones() {
     sw.style.background = swatchStyle(s);
     top.append(el("span", "zone-name", z.name), sw);
     const meta = off
-      ? `${z.kind} · Off`
-      : `${z.kind} · ${effectInfo(s.effect).label} · ${s.brightness}%`;
+      ? `${z.kind} Â· Off`
+      : `${z.kind} Â· ${effectInfo(s.effect).label} Â· ${s.brightness}%`;
     const glow = el("span", `glow fx-${s.effect}`);
     glow.setAttribute("aria-hidden", "true");
     if (!off) {
@@ -120,7 +120,7 @@ function renderEditor() {
   $("speed").style.setProperty("--fill", `${((s.speed - 1) / 9) * 100}%`);
   const off = s.effect === "off";
   toggleRow("color-row", e.uses_color);
-  toggleRow("speed-row", e.uses_speed);
+  toggleRow("speed-row", e.uses_speed && zones.find((z) => z.id === selected).has_speed);
   $("brightness").disabled = off;
   $("brightness").closest(".row").classList.toggle("disabled", off);
   const argb = zones.find((z) => z.id === selected).kind.includes("ARGB");
@@ -218,7 +218,7 @@ async function saveAs(name) {
   await invoke("save_profile", { name });
   modified = false;
   await refresh();
-  setStatus(`Saved “${profiles.active}”`);
+  setStatus(`Saved â€œ${profiles.active}â€`);
 }
 
 async function loadProfile(name) {
@@ -284,7 +284,7 @@ function wire() {
       const name = $("new-name").value.trim();
       if (!name) return $("new-name").focus();
       if (profiles.names.includes(name) && name !== profiles.active) {
-        setStatus(`“${name}” exists; Save as again to overwrite`, true);
+        setStatus(`â€œ${name}â€ exists; Save as again to overwrite`, true);
         if ($("new-name").dataset.confirm !== name) {
           $("new-name").dataset.confirm = name;
           return;
@@ -314,7 +314,7 @@ function wire() {
       resetDelete();
       await invoke("delete_profile", { name });
       await refresh();
-      setStatus(`Deleted “${name}”`);
+      setStatus(`Deleted â€œ${name}â€`);
     })
   );
   $("is-default").addEventListener("change", (ev) =>

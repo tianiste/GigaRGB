@@ -91,3 +91,12 @@ which GigaRGB won't use.
 - 2026-12-13 Root.GetFeature(0x8070) (A) to device index 1:
   answer `11 01 00 01 07 00 04 …` → **0x8070 is at feature index 7**, version 4.
   Device index 1 answered, so it is the mouse (§6.1, §6.2 settled).
+- 2026-12-13 discovery (all read-only): **2 zones**, zone 0 = location 0001
+  (main/DPI), zone 1 = location 0002 (logo). Each has 4 effects in the same order:
+  slot 0 = `0000` off, 1 = `0001` static, 2 = `0003` spectrum (default period
+  1000 ms), 3 = `000A` breathing. **No wave** (§6.3 settled).
+- 2026-12-13 timing: the first answer after the link idles took **~600 ms**,
+  later ones ~8 ms. OpenRGB's 300 ms timeout is too short here; GigaRGB waits 1.5 s.
+- 2026-12-13 Dynamic Lighting switched off for the mouse only:
+  its LampArray device is the virtual HID `HID_DEVICE_SYSTEM_VHF#8&55c186&0&0000`
+  (parent: the receiver's VHF slot 00, "G502 LIGHTSPEED").

@@ -6,6 +6,7 @@
 //! reopened for read/write.
 
 use std::ptr::null;
+use std::time::Duration;
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA,
@@ -17,11 +18,14 @@ use windows_sys::Win32::Devices::HumanInterfaceDevice::{
     HidD_GetHidGuid, HidD_GetPreparsedData, HidD_SetFeature, HidP_GetCaps,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile, WriteFile,
 };
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows_sys::core::GUID;
 
 use crate::error::{Error, Result};
@@ -39,8 +43,16 @@ pub struct DeviceSpec {
     pub interface: Option<u8>,
     pub usage_page: u16,
     pub usage: u16,
-    /// Feature report length including the report ID byte.
-    pub feature_len: u16,
+    /// Which report type carries commands, and its length including the report ID.
+    pub report: ReportLen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReportLen {
+    /// Commands are feature reports (HidD_SetFeature / HidD_GetFeature).
+    Feature(u16),
+    /// Commands are output reports, answers input reports (WriteFile / ReadFile).
+    Output(u16),
 }
 
 /// The motherboard's RGB controller (ITE IT8297, collection COL02).
@@ -51,7 +63,7 @@ pub const IT8297: DeviceSpec = DeviceSpec {
     interface: None,
     usage_page: crate::protocol::USAGE_PAGE,
     usage: crate::protocol::USAGE,
-    feature_len: crate::protocol::PACKET_LEN as u16,
+    report: ReportLen::Feature(crate::protocol::PACKET_LEN as u16),
 };
 
 /// Razer Huntsman V2 Tenkeyless, lighting control interface MI_03.
@@ -62,7 +74,18 @@ pub const HUNTSMAN_V2_TKL: DeviceSpec = DeviceSpec {
     interface: Some(crate::razer::INTERFACE),
     usage_page: crate::razer::USAGE_PAGE,
     usage: crate::razer::USAGE,
-    feature_len: crate::razer::REPORT_LEN as u16,
+    report: ReportLen::Feature(crate::razer::REPORT_LEN as u16),
+};
+
+/// Logitech LIGHTSPEED receiver of the G502, HID++ long collection (MI_02 COL02).
+pub const G502_RECEIVER: DeviceSpec = DeviceSpec {
+    name: "Logitech G502 LIGHTSPEED receiver (USB 046D:C539)",
+    vid: crate::logitech::VID,
+    pid: crate::logitech::PID,
+    interface: Some(crate::logitech::INTERFACE),
+    usage_page: crate::logitech::USAGE_PAGE,
+    usage: crate::logitech::USAGE,
+    report: ReportLen::Output(crate::logitech::REPORT_LEN as u16),
 };
 
 fn last_error(op: &'static str) -> Error {
@@ -140,10 +163,10 @@ impl Drop for HidDevice {
 }
 
 impl HidDevice {
-    fn open_raw(path: &str, access: u32) -> Result<HidDevice> {
+    fn open_raw(path: &str, access: u32, flags: u32) -> Result<HidDevice> {
         let w = wide(path);
         let h = unsafe {
-            CreateFileW(w.as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, std::ptr::null_mut())
+            CreateFileW(w.as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, flags, std::ptr::null_mut())
         };
         if h == INVALID_HANDLE_VALUE {
             return Err(last_error("CreateFileW"));
@@ -151,8 +174,8 @@ impl HidDevice {
         Ok(HidDevice { handle: h, path: path.to_owned() })
     }
 
-    /// (vid, pid, usage_page, usage, feature_len), read without any I/O to the device.
-    fn identity(&self) -> Option<(u16, u16, u16, u16, u16)> {
+    /// (vid, pid, usage_page, usage, report length of kind), read without any I/O to the device.
+    fn identity(&self, kind: ReportLen) -> Option<(u16, u16, u16, u16, ReportLen)> {
         unsafe {
             let mut attrs: HIDD_ATTRIBUTES = std::mem::zeroed();
             attrs.Size = size_of::<HIDD_ATTRIBUTES>() as u32;
@@ -169,18 +192,24 @@ impl HidDevice {
             if st != HIDP_STATUS_SUCCESS {
                 return None;
             }
-            Some((attrs.VendorID, attrs.ProductID, caps.UsagePage, caps.Usage, caps.FeatureReportByteLength))
+            let len = match kind {
+                ReportLen::Feature(_) => ReportLen::Feature(caps.FeatureReportByteLength),
+                ReportLen::Output(_) => ReportLen::Output(caps.OutputReportByteLength),
+            };
+            Some((attrs.VendorID, attrs.ProductID, caps.UsagePage, caps.Usage, len))
         }
     }
 
     /// Finds and opens the collection matching `spec` for read/write.
     pub fn open(spec: &DeviceSpec) -> Result<HidDevice> {
         for path in candidate_paths(spec)? {
-            let Ok(probe) = HidDevice::open_raw(&path, 0) else { continue };
-            let Some(id) = probe.identity() else { continue };
+            let Ok(probe) = HidDevice::open_raw(&path, 0, 0) else { continue };
+            let Some(id) = probe.identity(spec.report) else { continue };
             drop(probe);
-            if id == (spec.vid, spec.pid, spec.usage_page, spec.usage, spec.feature_len) {
-                return HidDevice::open_raw(&path, GENERIC_READ | GENERIC_WRITE);
+            if id == (spec.vid, spec.pid, spec.usage_page, spec.usage, spec.report) {
+                // Output-report devices need overlapped I/O for reads with a timeout.
+                let flags = if matches!(spec.report, ReportLen::Output(_)) { FILE_FLAG_OVERLAPPED } else { 0 };
+                return HidDevice::open_raw(&path, GENERIC_READ | GENERIC_WRITE, flags);
             }
         }
         Err(Error::NotFound(spec.name))
@@ -201,11 +230,61 @@ impl HidDevice {
         let ok = unsafe { HidD_GetFeature(self.handle, buf.as_mut_ptr() as _, buf.len() as u32) };
         if ok == 0 { Err(last_error("HidD_GetFeature")) } else { Ok(()) }
     }
+
+    /// Runs one overlapped ReadFile/WriteFile, waiting at most 	imeout.
+    /// Returns Ok(None) on timeout (the I/O is cancelled before returning).
+    fn overlapped_io(&self, write: bool, buf: *mut u8, len: u32, timeout: Duration) -> Result<Option<u32>> {
+        let op = if write { "WriteFile" } else { "ReadFile" };
+        unsafe {
+            let event = CreateEventW(null(), 1, 0, null());
+            if event.is_null() {
+                return Err(last_error("CreateEventW"));
+            }
+            let mut ov: OVERLAPPED = std::mem::zeroed();
+            ov.hEvent = event;
+            let ok = if write {
+                WriteFile(self.handle, buf, len, std::ptr::null_mut(), &mut ov)
+            } else {
+                ReadFile(self.handle, buf, len, std::ptr::null_mut(), &mut ov)
+            };
+            let mut result = Ok(None);
+            if ok == 0 && GetLastError() != ERROR_IO_PENDING {
+                result = Err(last_error(op));
+            } else {
+                let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+                if WaitForSingleObject(event, ms) != WAIT_OBJECT_0 {
+                    CancelIoEx(self.handle, &ov);
+                }
+                // Always collect the result so the buffer is no longer in use.
+                let mut n = 0u32;
+                if GetOverlappedResult(self.handle, &ov, &mut n, 1) != 0 {
+                    result = Ok(Some(n));
+                } else if GetLastError() != ERROR_OPERATION_ABORTED {
+                    result = Err(last_error(op));
+                }
+            }
+            CloseHandle(event);
+            result
+        }
+    }
+
+    /// Sends an output report; uf[0] is the report ID.
+    pub fn write_output(&self, buf: &[u8]) -> Result<()> {
+        match self.overlapped_io(true, buf.as_ptr() as *mut u8, buf.len() as u32, Duration::from_secs(1))? {
+            Some(_) => Ok(()),
+            None => Err(Error::Device("timed out sending to the device".into())),
+        }
+    }
+
+    /// Reads one input report into uf; Ok(false) if none arrived in time.
+    pub fn read_input(&self, buf: &mut [u8], timeout: Duration) -> Result<bool> {
+        Ok(self.overlapped_io(false, buf.as_mut_ptr(), buf.len() as u32, timeout)?.is_some())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{HUNTSMAN_V2_TKL, IT8297, path_matches};
+    use super::{G502_RECEIVER, HUNTSMAN_V2_TKL, IT8297, path_matches};
 
     #[test]
     fn allowlist_by_path() {
@@ -221,5 +300,12 @@ mod tests {
         assert!(!path_matches(&HUNTSMAN_V2_TKL, r"\\?\hid#vid_1532&pid_026b&mi_00#8&beba29&0&0000#x"));
         assert!(!path_matches(&HUNTSMAN_V2_TKL, r"\\?\hid#vid_1532&pid_026b&mi_04&col01#x"));
         assert!(!path_matches(&HUNTSMAN_V2_TKL, r"\\?\hid#vid_1532&pid_0000&mi_03#x"));
+    }
+
+    #[test]
+    fn mouse_only_on_the_receiver_hidpp_interface() {
+        assert!(path_matches(&G502_RECEIVER, r"\\?\hid#vid_046d&pid_c539&mi_02&col02#8&235dfeeb&0&0001#{4d1e55b2-f16f-11cf-88cb-001111000030}"));
+        assert!(!path_matches(&G502_RECEIVER, r"\\?\hid#vid_046d&pid_c539&mi_01&col01#x"));
+        assert!(!path_matches(&G502_RECEIVER, r"\\?\hid#vid_046d&pid_c539&mi_00#x"));
     }
 }

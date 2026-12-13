@@ -1,4 +1,4 @@
-//! The single device-access layer.
+﻿//! The single device-access layer.
 //!
 //! Each device gets one dedicated thread that owns its handle. Every hardware
 //! access is a job sent to that thread and run in order, so no two threads
@@ -14,6 +14,7 @@ use std::thread::JoinHandle;
 use crate::device::Controller;
 use crate::error::{Error, Result};
 use crate::keyboard::Keyboard;
+use crate::mouse::Mouse;
 
 /// A device the service can open (and reopen after errors).
 pub trait Device: Send + 'static {
@@ -31,6 +32,12 @@ impl Device for Controller {
 impl Device for Keyboard {
     fn open() -> Result<Self> {
         Keyboard::open()
+    }
+}
+
+impl Device for Mouse {
+    fn open() -> Result<Self> {
+        Mouse::open()
     }
 }
 

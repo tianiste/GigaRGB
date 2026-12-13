@@ -21,6 +21,11 @@ usage:
   gigargb kb set [--effect static|breathing|cycle|wave] [--color RRGGBB] [--brightness 0-100] [--dry-run]
   gigargb kb off [--dry-run]
 
+  mouse (Logitech G502 LIGHTSPEED, through its receiver; no wave, shows spectrum):
+  gigargb mouse info
+  gigargb mouse set [--effect static|breathing|cycle] [--color RRGGBB] [--brightness 0-100] [--speed 1-10] [--dry-run]
+  gigargb mouse off [--dry-run]
+
   --color is required for static and breathing. --speed: 1 slowest, 10 fastest (default 5).";
 
 struct Opts {
@@ -241,6 +246,59 @@ fn kb(args: &[String]) -> Result<(), String> {
     }
 }
 
+fn mouse(args: &[String]) -> Result<(), String> {
+    use gigargb_core::Mouse;
+    use gigargb_core::logitech;
+    let svc = || DeviceService::<Mouse>::start("mouse");
+    let hex = |p: &[u8]| p.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
+    match args.first().map(String::as_str) {
+        Some("info") => {
+            let (fi, zones, path) = svc()
+                .call(|m| Ok((m.feature_index(), m.zones().to_vec(), m.path().to_owned())))
+                .map_err(|e| e.to_string())?;
+            println!("mouse:   Logitech G502 LIGHTSPEED (RGB effects feature at index {fi})");
+            println!("path:    {path}");
+            for (i, z) in zones.iter().enumerate() {
+                let effects: Vec<String> = z.effects.iter().map(|(id, slot)| format!("{slot}={id:04X}")).collect();
+                println!("zone {i}:  location {:04X}, effects {}", z.location, effects.join(" "));
+            }
+            Ok(())
+        }
+        Some(cmd @ ("set" | "off")) => {
+            let o = parse_opts(&args[1..])?;
+            let s = if cmd == "off" {
+                ZoneSetting::OFF
+            } else {
+                let color = match (o.effect.uses_color(), o.color) {
+                    (true, Some(c)) => c,
+                    (true, None) => return Err(format!("{} needs --color RRGGBB", o.effect.id())),
+                    (false, Some(_)) => return Err(format!("{} ignores --color; leave it out", o.effect.id())),
+                    (false, None) => Rgb::BLACK,
+                };
+                ZoneSetting { effect: o.effect, color, brightness: o.brightness, speed: o.speed }
+            };
+            if o.dry_run {
+                // Slots come from the mouse; the dry run assumes the verified
+                // G502 list (0 off, 1 static, 2 spectrum, 3 breathing) and index 7.
+                let (effect, id) = Mouse::effect_for(&s);
+                let slot = match id {
+                    logitech::effect_id::OFF => 0,
+                    logitech::effect_id::STATIC => 1,
+                    logitech::effect_id::SPECTRUM => 2,
+                    _ => 3,
+                };
+                println!("dry run, would send to each zone (each answered by the mouse):");
+                for z in 0..2 {
+                    println!("  zone {z}  {}", hex(&logitech::set_effect(7, z, slot, effect)));
+                }
+                return Ok(());
+            }
+            svc().call(move |m| m.apply(&s)).map_err(|e| e.to_string())
+        }
+        _ => Err("usage: gigargb mouse info | set … | off".into()),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
@@ -248,6 +306,7 @@ fn main() -> ExitCode {
         Some("set") => parse_opts(&args[1..]).and_then(set),
         Some("leds") => leds(&args[1..]),
         Some("kb") => kb(&args[1..]),
+        Some("mouse") => mouse(&args[1..]),
         Some("off") => parse_opts(&args[1..]).and_then(|o| {
             if o.color.is_some() {
                 return Err("off takes no --color".into());

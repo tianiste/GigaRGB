@@ -86,4 +86,6 @@ C. off:
 4. Wave direction values.
 
 ### Test log
-- (none yet)
+- 2026-12-13 firmware query (A) on MI_03 with transaction ID `3F`: response
+  `00 02 3F 00 00 00 02 00 81 01 00 …` → status ok, echo matches, **firmware v1.0**.
+  `3F` is the right transaction ID for this keyboard (§5.1 settled).

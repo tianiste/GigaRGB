@@ -89,3 +89,7 @@ C. off:
 - 2026-12-13 firmware query (A) on MI_03 with transaction ID `3F`: response
   `00 02 3F 00 00 00 02 00 81 01 00 …` → status ok, echo matches, **firmware v1.0**.
   `3F` is the right transaction ID for this keyboard (§5.1 settled).
+- 2026-12-13 Dynamic Lighting switched off for this keyboard only
+  (`HKCU\Software\Microsoft\Lighting\Devices\HID#VID_1532&PID_026B&MI_04&Col01#…\AmbientLightingEnabled = 0`).
+- 2026-12-13 static red (B): status ok, echo ok, **keyboard showed red** (RGB order confirmed, §5.2).
+  Windows didn't repaint it, so the registry switch took effect.

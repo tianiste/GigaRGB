@@ -44,13 +44,10 @@ target\release\gigargb.exe set --effect wave --zone fans
 target\release\gigargb.exe set --color 00ff00 --zone strip --brightness 50
 target\release\gigargb.exe off
 target\release\gigargb.exe off --zone fans --dry-run          # print packets, send nothing
-```
 target\release\gigargb.exe leds --count 64 --blocks 8 --dry-run  # per-LED test pattern on D_LED1
 ```
 Zones: `strip` (LED_C, 12V RGB, zone 4), `fans` (D_LED1, ARGB: CPU cooler + fans, zone 5).
 The cooler and fans are on a splitter and mirror each other, so they are one zone.
 After `gigargb leds`, any `set`/`off` (or the app) puts D_LED1 back on built-in effects.
-
-```text
 
 Close OpenRGB and RGB Fusion first. They keep rewriting the controller.

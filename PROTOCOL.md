@@ -152,6 +152,12 @@ A web search confirms the board has `D_LED1` and `LED_C`.
 - 2026-12-13 test 1 (zones 1,3,5,7 red): CPU light + fans lit **red**, strip off.
 - 2026-12-13 test 2 (zones 2,3,6,7 red): nothing lit.
 - 2026-12-13 test 3 (zones 4–7 red): CPU light, fans and strip all lit. → map in §4.
+- 2026-12-13 `gigargb set --color 00ff00` / `gigargb off` (new Rust code): all green, then all off. Phase 1 OK.
+- 2026-12-13 breathing blue, speed 5, strip + fans: **confirmed breathing**, kept running after the CLI exited.
+- 2026-12-13 color cycle, speed 5: sent and accepted; not visually confirmed (user turned it off).
+  Rainbow wave: not sent yet. Both get checked from the UI.
+- 2026-12-13 app window (Phase 2): user confirmed static, breathing, color cycle, rainbow wave
+  (incl. wave on D_LED1), brightness/speed sliders and "apply to all" all work.
 
 ## 6. First writes (need your OK)
 Step A, read-only query (the device's state doesn't change):

@@ -54,6 +54,66 @@ impl Rgb {
 pub enum EffectType {
     Off = 0,
     Static = 1,
+    /// Breathing.
+    Pulse = 2,
+    /// Cycles through colors; ignores the color.
+    ColorCycle = 4,
+    /// Rainbow wave; ignores the color.
+    Wave = 6,
+}
+
+impl EffectType {
+    pub const ALL: [EffectType; 5] =
+        [EffectType::Static, EffectType::Pulse, EffectType::ColorCycle, EffectType::Wave, EffectType::Off];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            EffectType::Off => "off",
+            EffectType::Static => "static",
+            EffectType::Pulse => "breathing",
+            EffectType::ColorCycle => "cycle",
+            EffectType::Wave => "wave",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<EffectType> {
+        EffectType::ALL.into_iter().find(|e| e.id().eq_ignore_ascii_case(s))
+    }
+
+    /// Whether the effect shows the chosen color.
+    pub fn uses_color(self) -> bool {
+        matches!(self, EffectType::Static | EffectType::Pulse)
+    }
+
+    /// Whether the speed setting changes anything.
+    pub fn uses_speed(self) -> bool {
+        matches!(self, EffectType::Pulse | EffectType::ColorCycle | EffectType::Wave)
+    }
+}
+
+/// Speed range exposed to users: 1 (slowest) ..= 10 (fastest).
+pub const SPEED_MIN: u8 = 1;
+pub const SPEED_MAX: u8 = 10;
+
+/// Effect timing: (period0..3 in ms, param0..3).
+fn timing(effect: EffectType, speed: u8) -> ([u16; 4], [u8; 4]) {
+    // Controller speed s: 0 = fastest .. 9 = slowest.
+    let s = (SPEED_MAX - speed.clamp(SPEED_MIN, SPEED_MAX)) as u16;
+    match effect {
+        EffectType::Pulse => {
+            let p = if s <= 6 { 400 + s * 100 } else { 1000 + (s - 6) * 200 };
+            ([p, p, 200, 0], [0; 4])
+        }
+        EffectType::ColorCycle => {
+            let p = 300 + s * 100 + if s > 8 { 1300 * (s - 8) } else { 0 };
+            ([p, p - 200, 0, 0], [7, 0, 0, 0])
+        }
+        EffectType::Wave => {
+            let n = s + 1;
+            ([(n * n + n + 10) * 5 / 2, 0, 0, 0], [7, 1, 0, 0])
+        }
+        EffectType::Off | EffectType::Static => ([0; 4], [0; 4]),
+    }
 }
 
 fn blank() -> Packet {
@@ -81,7 +141,9 @@ pub fn apply_all() -> Packet {
 ///
 /// color0 goes out as `0x00RRGGBB` little-endian (bytes `BB GG RR 00`),
 /// verified on hardware: `00 00 FF 00` shows red.
-pub fn effect_packet(zone: u8, effect: EffectType, color: Rgb, brightness: u8) -> Packet {
+///
+/// `speed` is 1 (slowest) ..= 10 (fastest); ignored by static/off.
+pub fn effect_packet(zone: u8, effect: EffectType, color: Rgb, brightness: u8, speed: u8) -> Packet {
     assert!(zone < 8, "zone index out of range: {zone}");
     let mut p = blank();
     p[1] = 0x20 + zone;
@@ -90,10 +152,17 @@ pub fn effect_packet(zone: u8, effect: EffectType, color: Rgb, brightness: u8) -
         p[11] = effect as u8;
         p[12] = brightness;
         p[13] = 0; // min brightness
-        p[14] = color.b;
-        p[15] = color.g;
-        p[16] = color.r;
-        p[17] = 0;
+        if effect.uses_color() {
+            p[14] = color.b;
+            p[15] = color.g;
+            p[16] = color.r;
+            p[17] = 0;
+        }
+        let (periods, params) = timing(effect, speed);
+        for (i, v) in periods.iter().enumerate() {
+            p[22 + 2 * i..24 + 2 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        p[30..34].copy_from_slice(&params);
     }
     p
 }
@@ -161,14 +230,43 @@ mod tests {
     #[test]
     fn effect_packet_matches_hardware_verified_bytes() {
         // Sent 2026-12-13, showed red on zones 4 and 5.
-        let p = effect_packet(5, EffectType::Static, Rgb::new(0xFF, 0, 0), 0xFF);
+        let p = effect_packet(5, EffectType::Static, Rgb::new(0xFF, 0, 0), 0xFF, 5);
         assert_eq!(hex(&p[..18]), "CC 25 20 00 00 00 00 00 00 00 00 01 FF 00 00 00 FF 00");
         assert!(p[18..].iter().all(|&b| b == 0));
     }
 
     #[test]
+    fn breathing_timing() {
+        // speed 10 -> s 0 -> 400 ms; speed 1 -> s 9 -> 1600 ms
+        let p = effect_packet(4, EffectType::Pulse, Rgb::new(0, 0xFF, 0), 0x80, 10);
+        assert_eq!(hex(&p[11..34]), "02 80 00 00 FF 00 00 00 00 00 00 90 01 90 01 C8 00 00 00 00 00 00 00");
+        let p = effect_packet(4, EffectType::Pulse, Rgb::new(0, 0xFF, 0), 0x80, 1);
+        assert_eq!(u16::from_le_bytes([p[22], p[23]]), 1600);
+    }
+
+    #[test]
+    fn cycle_and_wave_ignore_color() {
+        let p = effect_packet(5, EffectType::ColorCycle, Rgb::new(1, 2, 3), 0xFF, 10);
+        assert_eq!(hex(&p[11..18]), "04 FF 00 00 00 00 00");
+        assert_eq!(u16::from_le_bytes([p[22], p[23]]), 300);
+        assert_eq!(u16::from_le_bytes([p[24], p[25]]), 100);
+        assert_eq!(p[30], 7);
+        let p = effect_packet(5, EffectType::Wave, Rgb::new(1, 2, 3), 0xFF, 10);
+        assert_eq!(p[11], 6);
+        assert_eq!(u16::from_le_bytes([p[22], p[23]]), 30); // (1+1+10)*5/2
+        assert_eq!(&p[30..32], &[7, 1]);
+    }
+
+    #[test]
+    fn effect_ids_roundtrip() {
+        for e in EffectType::ALL {
+            assert_eq!(EffectType::from_id(e.id()), Some(e));
+        }
+    }
+
+    #[test]
     fn off_packet_is_header_and_mask_only() {
-        let p = effect_packet(4, EffectType::Off, Rgb::new(1, 2, 3), 0xFF);
+        let p = effect_packet(4, EffectType::Off, Rgb::new(1, 2, 3), 0xFF, 5);
         assert_eq!(hex(&p[..6]), "CC 24 10 00 00 00");
         assert!(p[6..].iter().all(|&b| b == 0));
     }

@@ -1,0 +1,13 @@
+[package]
+name = "gigargb-app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gigargb-core = { version = "0.1.0", path = "../gigargb-core" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tauri = { version = "2.13.1", features = ["tray-icon"] }
+
+[build-dependencies]
+tauri-build = "2.8.1"

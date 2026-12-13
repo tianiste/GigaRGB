@@ -12,13 +12,15 @@ pub struct ZoneSetting {
     pub color: Rgb,
     /// 0..=255
     pub brightness: u8,
+    /// 1 (slowest) ..= 10 (fastest)
+    pub speed: u8,
 }
 
 impl ZoneSetting {
-    pub const OFF: ZoneSetting = ZoneSetting { effect: EffectType::Off, color: Rgb::BLACK, brightness: 0 };
+    pub const OFF: ZoneSetting = ZoneSetting { effect: EffectType::Off, color: Rgb::BLACK, brightness: 0, speed: 5 };
 
     pub fn solid(color: Rgb, brightness: u8) -> Self {
-        ZoneSetting { effect: EffectType::Static, color, brightness }
+        ZoneSetting { effect: EffectType::Static, color, brightness, speed: 5 }
     }
 }
 
@@ -47,7 +49,7 @@ impl Controller {
     /// Writes one effect packet per zone, then a single apply.
     pub fn apply(&self, settings: &[(Zone, ZoneSetting)]) -> Result<()> {
         for (zone, s) in settings {
-            self.dev.set_feature(&protocol::effect_packet(zone.index, s.effect, s.color, s.brightness))?;
+            self.dev.set_feature(&protocol::effect_packet(zone.index, s.effect, s.color, s.brightness, s.speed))?;
         }
         self.dev.set_feature(&protocol::apply_all())
     }

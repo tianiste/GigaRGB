@@ -1,34 +1,48 @@
 //! gigargb: tiny debugging CLI over gigargb-core.
-//!
-//!   gigargb list
-//!   gigargb set --color ff0000 [--zone strip|fans|all] [--brightness 0-100] [--dry-run]
-//!   gigargb off [--zone strip|fans|all] [--dry-run]
 
 use std::process::ExitCode;
 
 use gigargb_core::board::{self, ZONES};
-use gigargb_core::protocol::{self, Rgb};
+use gigargb_core::protocol::{self, EffectType, Rgb, SPEED_MAX, SPEED_MIN};
 use gigargb_core::{DeviceService, Zone, ZoneSetting};
 
 const USAGE: &str = "\
 usage:
   gigargb list
-  gigargb set --color RRGGBB [--zone strip|fans|all] [--brightness 0-100] [--dry-run]
-  gigargb off [--zone strip|fans|all] [--dry-run]";
+  gigargb set [--effect static|breathing|cycle|wave] [--color RRGGBB]
+              [--zone strip|fans|all] [--brightness 0-100] [--speed 1-10] [--dry-run]
+  gigargb off [--zone strip|fans|all] [--dry-run]
+
+  --color is required for static and breathing. --speed: 1 slowest, 10 fastest (default 5).";
 
 struct Opts {
+    effect: EffectType,
     color: Option<Rgb>,
     zones: Vec<Zone>,
     brightness: u8,
+    speed: u8,
     dry_run: bool,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
-    let mut o = Opts { color: None, zones: ZONES.to_vec(), brightness: 255, dry_run: false };
+    let mut o = Opts {
+        effect: EffectType::Static,
+        color: None,
+        zones: ZONES.to_vec(),
+        brightness: 255,
+        speed: 5,
+        dry_run: false,
+    };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
         match a.as_str() {
+            "--effect" | "-e" => {
+                let v = val("--effect")?;
+                o.effect = EffectType::from_id(&v)
+                    .filter(|e| *e != EffectType::Off)
+                    .ok_or(format!("unknown effect '{v}', expected static, breathing, cycle or wave"))?;
+            }
             "--color" | "-c" => {
                 let v = val("--color")?;
                 o.color = Some(Rgb::from_hex(&v).ok_or(format!("bad color '{v}', expected RRGGBB"))?);
@@ -47,6 +61,14 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
                 let pct: u32 = v.parse().ok().filter(|p| *p <= 100).ok_or(format!("bad brightness '{v}', expected 0-100"))?;
                 o.brightness = ((pct * 255 + 50) / 100) as u8;
             }
+            "--speed" | "-s" => {
+                let v = val("--speed")?;
+                o.speed = v
+                    .parse()
+                    .ok()
+                    .filter(|s| (SPEED_MIN..=SPEED_MAX).contains(s))
+                    .ok_or(format!("bad speed '{v}', expected {SPEED_MIN}-{SPEED_MAX}"))?;
+            }
             "--dry-run" | "-n" => o.dry_run = true,
             other => return Err(format!("unknown option '{other}'")),
         }
@@ -60,17 +82,13 @@ fn hex(p: &[u8]) -> String {
     format!("{} …", s.join(" "))
 }
 
-fn print_packets(settings: &[(Zone, ZoneSetting)]) {
-    for (z, s) in settings {
-        println!("  {:<6} {}", z.id, hex(&protocol::effect_packet(z.index, s.effect, s.color, s.brightness)));
-    }
-    println!("  apply  {}", hex(&protocol::apply_all()));
-}
-
 fn write(settings: Vec<(Zone, ZoneSetting)>, dry_run: bool) -> Result<(), String> {
     if dry_run {
         println!("dry run, would send:");
-        print_packets(&settings);
+        for (z, s) in &settings {
+            println!("  {:<6} {}", z.id, hex(&protocol::effect_packet(z.index, s.effect, s.color, s.brightness, s.speed)));
+        }
+        println!("  apply  {}", hex(&protocol::apply_all()));
         return Ok(());
     }
     let svc = DeviceService::start();
@@ -92,15 +110,22 @@ fn list() -> Result<(), String> {
     Ok(())
 }
 
+fn set(o: Opts) -> Result<(), String> {
+    let color = match (o.effect.uses_color(), o.color) {
+        (true, Some(c)) => c,
+        (true, None) => return Err(format!("{} needs --color RRGGBB", o.effect.id())),
+        (false, Some(_)) => return Err(format!("{} ignores --color; leave it out", o.effect.id())),
+        (false, None) => Rgb::BLACK,
+    };
+    let s = ZoneSetting { effect: o.effect, color, brightness: o.brightness, speed: o.speed };
+    write(o.zones.iter().map(|z| (*z, s)).collect(), o.dry_run)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("list") => list(),
-        Some("set") => parse_opts(&args[1..]).and_then(|o| {
-            let color = o.color.ok_or("set needs --color RRGGBB".to_string())?;
-            let s = ZoneSetting::solid(color, o.brightness);
-            write(o.zones.iter().map(|z| (*z, s)).collect(), o.dry_run)
-        }),
+        Some("set") => parse_opts(&args[1..]).and_then(set),
         Some("off") => parse_opts(&args[1..]).and_then(|o| {
             if o.color.is_some() {
                 return Err("off takes no --color".into());

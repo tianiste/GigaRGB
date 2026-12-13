@@ -10,9 +10,11 @@ for the packets.
   only), and `DeviceService`, the single thread that serializes all device access.
   No UI dependencies.
 - `crates/gigargb-cli`: the `gigargb` debugging CLI.
+- `crates/gigargb-app`: the Tauri app (`ui/` is plain HTML/CSS/JS, no framework).
+  Log: `%LOCALAPPDATA%\GigaRGB\gigargb.log`.
 
 ## Stack
-Rust core + Tauri UI (UI comes in a later phase). Rust gives a small static
+Rust core + Tauri 2 UI. Rust gives a small static
 binary with no runtime, fast startup and low idle memory. Tauri reuses the
 system WebView2, and the window can be closed while the app sits in the tray.
 
@@ -24,10 +26,21 @@ cargo build --release
 cargo test
 ```
 
+## App
+```powershell
+cargo build --release -p gigargb-app
+target\release\gigargb-app.exe
+```
+One window: zones on the left; effect, color, brightness and speed on the right.
+Every change goes to the hardware immediately. Effects run in the controller, so
+they keep going after the app is closed.
+
 ## CLI
 ```powershell
 target\release\gigargb.exe list
 target\release\gigargb.exe set --color ff0000                 # all zones, full brightness
+target\release\gigargb.exe set --effect breathing --color 0000ff --speed 7
+target\release\gigargb.exe set --effect wave --zone fans
 target\release\gigargb.exe set --color 00ff00 --zone strip --brightness 50
 target\release\gigargb.exe off
 target\release\gigargb.exe off --zone fans --dry-run          # print packets, send nothing

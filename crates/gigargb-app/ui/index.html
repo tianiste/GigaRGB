@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GigaRGB</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>GigaRGB</h1>
+  <span id="status" class="status" role="status"></span>
+</header>
+<main>
+  <nav aria-label="Zones">
+    <h2>Zones</h2>
+    <ul id="zones"></ul>
+  </nav>
+  <section id="editor" aria-label="Zone settings">
+    <h2 id="zone-title"></h2>
+    <label class="row">
+      <span>Effect</span>
+      <select id="effect"></select>
+    </label>
+    <label class="row" id="color-row">
+      <span>Color</span>
+      <span class="color-wrap">
+        <input type="color" id="color">
+        <input type="text" id="color-hex" maxlength="7" spellcheck="false" aria-label="Hex color">
+      </span>
+    </label>
+    <label class="row">
+      <span>Brightness</span>
+      <input type="range" id="brightness" min="0" max="100" step="1">
+      <output id="brightness-out"></output>
+    </label>
+    <label class="row" id="speed-row">
+      <span>Speed</span>
+      <input type="range" id="speed" min="1" max="10" step="1">
+      <output id="speed-out"></output>
+    </label>
+    <button id="apply-all" class="primary">Apply to all zones</button>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

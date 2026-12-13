@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gigargb-core", "crates/gigargb-cli"]
+members = ["crates/gigargb-core", "crates/gigargb-cli", "crates/gigargb-app"]
 
 [profile.release]
 opt-level = "s"

@@ -88,4 +88,6 @@ which GigaRGB won't use.
 5. Behaviour while the mouse sleeps (expect error 0x09; must not hang).
 
 ### Test log
-- (none yet)
+- 2026-12-13 Root.GetFeature(0x8070) (A) to device index 1:
+  answer `11 01 00 01 07 00 04 …` → **0x8070 is at feature index 7**, version 4.
+  Device index 1 answered, so it is the mouse (§6.1, §6.2 settled).

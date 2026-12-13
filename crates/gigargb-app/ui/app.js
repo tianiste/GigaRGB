@@ -50,35 +50,56 @@ function swatchStyle(s) {
 }
 
 // ---- rendering
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+// Animation length for the little preview strip: speed 1 (slow) .. 10 (fast).
+function previewDuration(s) {
+  return `${(6.6 - s.speed * 0.6).toFixed(1)}s`;
+}
+
 function renderZones() {
   const ul = $("zones");
   ul.replaceChildren();
   for (const z of zones) {
+    const s = settings[z.id];
+    const off = s.effect === "off";
     const li = document.createElement("li");
-    const b = document.createElement("button");
+    const b = el("button", "zone-card");
+    b.type = "button";
     b.setAttribute("aria-current", String(z.id === selected));
-    const sw = document.createElement("span");
-    sw.className = "swatch";
-    sw.style.background = swatchStyle(settings[z.id]);
-    const t = document.createElement("span");
-    t.className = "zone-text";
-    const n = document.createElement("span");
-    n.textContent = z.name;
-    const k = document.createElement("span");
-    k.className = "zone-kind";
-    k.textContent = `${z.kind} · ${effectInfo(settings[z.id].effect).label}`;
-    t.append(n, k);
-    b.append(sw, t);
+    const top = el("span", "zone-top");
+    const sw = el("span", "swatch");
+    sw.style.background = swatchStyle(s);
+    top.append(el("span", "zone-name", z.name), sw);
+    const meta = off
+      ? `${z.kind} · Off`
+      : `${z.kind} · ${effectInfo(s.effect).label} · ${s.brightness}%`;
+    const glow = el("span", `glow fx-${s.effect}`);
+    glow.setAttribute("aria-hidden", "true");
+    if (!off) {
+      const fill = el("span");
+      fill.style.background = swatchStyle(s).replace("conic-gradient(", "linear-gradient(90deg, ");
+      fill.style.opacity = String(Math.max(0.15, s.brightness / 100));
+      glow.style.setProperty("--dur", previewDuration(s));
+      glow.append(fill);
+    }
+    b.append(top, el("span", "zone-kind", meta), glow);
     b.addEventListener("click", () => select(z.id));
     li.append(b);
     ul.append(li);
   }
+  $("zone-count").textContent = `${zones.length} zone${zones.length === 1 ? "" : "s"}`;
 }
 
 function toggleRow(id, enabled) {
   const row = $(id);
   row.classList.toggle("disabled", !enabled);
-  row.querySelectorAll("input").forEach((i) => (i.disabled = !enabled));
+  row.querySelectorAll("input, button").forEach((i) => (i.disabled = !enabled));
 }
 
 function renderEditor() {
@@ -87,11 +108,16 @@ function renderEditor() {
   $("zone-title").textContent = zones.find((z) => z.id === selected).name;
   $("effect").value = s.effect;
   $("color").value = "#" + s.color;
-  $("color-hex").value = "#" + s.color;
+  $("color-hex").value = "#" + s.color.toUpperCase();
+  for (const b of document.querySelectorAll(".swatch-btn"))
+    b.setAttribute("aria-pressed", String(b.dataset.color === s.color.toLowerCase()));
+  $("zone-kind").textContent = zones.find((z) => z.id === selected).kind;
   $("brightness").value = s.brightness;
-  $("brightness-out").textContent = s.brightness;
+  $("brightness-out").textContent = `${s.brightness}%`;
+  $("brightness").style.setProperty("--fill", `${s.brightness}%`);
   $("speed").value = s.speed;
-  $("speed-out").textContent = s.speed;
+  $("speed-out").textContent = `${s.speed} / 10`;
+  $("speed").style.setProperty("--fill", `${((s.speed - 1) / 9) * 100}%`);
   const off = s.effect === "off";
   toggleRow("color-row", e.uses_color);
   toggleRow("speed-row", e.uses_speed);
@@ -102,22 +128,38 @@ function renderEditor() {
   $("leds").value = String(s.leds);
 }
 
+const BOLT =
+  '<svg class="bolt" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12L13 2z"/></svg>';
+
 function renderProfiles() {
-  const sel = $("profile");
-  sel.replaceChildren();
+  const ul = $("profile");
+  ul.replaceChildren();
   if (!profiles.active) {
-    const o = document.createElement("option");
-    o.value = "";
-    o.textContent = "(unsaved)";
-    sel.append(o);
+    const li = document.createElement("li");
+    const it = el("div", "profile-item unsaved");
+    it.setAttribute("aria-current", "true");
+    it.append(el("span", "profile-name", "(unsaved)"));
+    li.append(it);
+    ul.append(li);
   }
   for (const n of profiles.names) {
-    const o = document.createElement("option");
-    o.value = n;
-    o.textContent = n === profiles.default ? `${n} ★` : n;
-    sel.append(o);
+    const li = document.createElement("li");
+    const b = el("button", "profile-item");
+    b.type = "button";
+    b.setAttribute("aria-current", String(n === profiles.active));
+    b.append(el("span", "profile-name", n));
+    if (n === profiles.default) {
+      b.insertAdjacentHTML("beforeend", BOLT);
+      b.title = "Applies at startup";
+      b.setAttribute("aria-label", `${n} (applies at startup)`);
+    }
+    b.addEventListener("click", () => {
+      if (n !== profiles.active) run(() => loadProfile(n));
+    });
+    li.append(b);
+    ul.append(li);
   }
-  sel.value = profiles.active ?? "";
+  $("profile-count").textContent = String(profiles.names.length);
   $("modified").hidden = !(modified && profiles.active);
   $("delete").disabled = !profiles.active;
   $("is-default").disabled = !profiles.active;
@@ -179,11 +221,23 @@ async function saveAs(name) {
   setStatus(`Saved “${profiles.active}”`);
 }
 
+async function loadProfile(name) {
+  await idle();
+  try {
+    await invoke("load_profile", { name });
+    setStatus("");
+  } finally {
+    modified = false;
+    await refresh();
+  }
+}
+
 let deleteArmed = null;
 function resetDelete() {
   clearTimeout(deleteArmed);
   deleteArmed = null;
   $("delete").textContent = "Delete";
+  $("delete").removeAttribute("title");
   $("delete").classList.remove("danger");
 }
 
@@ -215,20 +269,8 @@ function wire() {
     send(zones.map((z) => ({ ...settings[z.id] })));
   });
 
-  $("profile").addEventListener("change", (ev) =>
-    run(async () => {
-      const name = ev.target.value;
-      if (!name) return;
-      await idle();
-      try {
-        await invoke("load_profile", { name });
-        setStatus("");
-      } finally {
-        modified = false;
-        await refresh();
-      }
-    })
-  );
+  for (const b of document.querySelectorAll(".swatch-btn"))
+    b.addEventListener("click", () => edit({ color: b.dataset.color }));
   $("save").addEventListener("click", () =>
     run(async () => {
       if (profiles.active) await saveAs(profiles.active);
@@ -262,7 +304,8 @@ function wire() {
       if (!profiles.active) return;
       if (!deleteArmed) {
         // Two-step delete: first click arms, second click within 3 s deletes.
-        $("delete").textContent = "Confirm delete";
+        $("delete").textContent = "Confirm";
+        $("delete").title = "Click again to delete this profile";
         $("delete").classList.add("danger");
         deleteArmed = setTimeout(resetDelete, 3000);
         return;

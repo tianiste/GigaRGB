@@ -7,58 +7,126 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <h1>GigaRGB</h1>
-  <div class="profiles">
-    <label for="profile">Profile</label>
-    <select id="profile"></select>
-    <span id="modified" class="modified" hidden>modified</span>
-    <button id="save">Save</button>
-    <button id="save-as">Save as…</button>
-    <button id="delete">Delete</button>
-    <label class="check"><input type="checkbox" id="is-default"> Apply at startup</label>
+<header class="appbar">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+      <g fill="none" stroke-width="3.4" stroke-linecap="butt">
+        <path class="lg-teal" d="M5.05 16.87A13 13 0 0 1 16.87 5.05M19.13 5.05A13 13 0 0 1 27.2 8.8"/>
+        <path class="lg-red" d="M10.53 17.35A7.5 7.5 0 0 1 17.35 10.53M18.65 10.53A7.5 7.5 0 0 1 23.3 12.7M10.53 18.65A7.5 7.5 0 0 0 17.35 25.47"/>
+        <path class="lg-amber" d="M31 18A13 13 0 0 1 19.13 30.95M16.87 30.95A13 13 0 0 1 5.05 19.13M25.5 18A7.5 7.5 0 0 1 18.65 25.47M18.9 18H32.7"/>
+      </g>
+    </svg>
+    <h1>GigaRGB</h1>
   </div>
-  <span id="status" class="status" role="status"></span>
+  <div class="appbar-end">
+    <span id="status" class="status" role="status" aria-live="polite"></span>
+    <span class="pill"><span class="dot" aria-hidden="true"></span><span id="zone-count">0 zones</span></span>
+  </div>
 </header>
-<div id="save-as-bar" class="save-as-bar" hidden>
-  <input type="text" id="new-name" placeholder="Profile name" maxlength="40" spellcheck="false">
-  <button id="save-as-ok" class="primary small">Save</button>
-  <button id="save-as-cancel">Cancel</button>
-</div>
+
 <main>
-  <nav aria-label="Zones">
-    <h2>Zones</h2>
-    <ul id="zones"></ul>
-  </nav>
-  <section id="editor" aria-label="Zone settings">
-    <h2 id="zone-title"></h2>
-    <label class="row">
-      <span>Effect</span>
-      <select id="effect"></select>
-    </label>
-    <label class="row" id="color-row">
-      <span>Color</span>
-      <span class="color-wrap">
-        <input type="color" id="color">
-        <input type="text" id="color-hex" maxlength="7" spellcheck="false" aria-label="Hex color">
-      </span>
-    </label>
-    <label class="row">
-      <span>Brightness</span>
-      <input type="range" id="brightness" min="0" max="100" step="1">
-      <output id="brightness-out"></output>
-    </label>
-    <label class="row" id="speed-row">
-      <span>Speed</span>
-      <input type="range" id="speed" min="1" max="10" step="1">
-      <output id="speed-out"></output>
-    </label>
-    <label class="row" id="leds-row">
-      <span>LED count</span>
-      <select id="leds"></select>
-      <span class="hint">per device on the splitter; sets how long wave/cycle patterns are</span>
-    </label>
-    <button id="apply-all" class="primary">Apply to all zones</button>
+  <!-- Profiles -->
+  <div class="side">
+    <section class="card profiles" aria-labelledby="profiles-title">
+      <div class="card-head">
+        <h2 id="profiles-title">Profiles</h2>
+        <span id="modified" class="modified" hidden>Modified</span>
+        <span id="profile-count" class="mono muted count" title="Saved profiles"></span>
+      </div>
+      <ul id="profile" class="profile-list" aria-labelledby="profiles-title"></ul>
+      <div class="profile-actions">
+        <button id="save" type="button" class="btn btn-primary">Save</button>
+        <button id="save-as" type="button" class="btn">Save as</button>
+        <button id="delete" type="button" class="btn btn-danger">Delete</button>
+      </div>
+      <div id="save-as-bar" class="save-as" hidden>
+        <label for="new-name">New profile name</label>
+        <input type="text" id="new-name" placeholder="e.g. Late night" maxlength="40" spellcheck="false" autocomplete="off">
+        <div class="save-as-buttons">
+          <button id="save-as-cancel" type="button" class="btn btn-ghost">Cancel</button>
+          <button id="save-as-ok" type="button" class="btn btn-primary">Save</button>
+        </div>
+      </div>
+      <label class="switch-row" for="is-default">
+        <span class="switch-text">
+          <span>Apply at startup</span>
+          <span class="muted small">Load this profile when GigaRGB starts</span>
+        </span>
+        <input type="checkbox" id="is-default" class="switch" role="switch">
+      </label>
+    </section>
+
+    <!-- Zones -->
+    <nav class="card zones" aria-labelledby="zones-title">
+      <div class="card-head">
+        <h2 id="zones-title">Pick zone</h2>
+      </div>
+      <ul id="zones" class="zone-list"></ul>
+    </nav>
+  </div>
+
+  <!-- Editor -->
+  <section id="editor" class="card editor" aria-labelledby="zone-title">
+    <div class="editor-body">
+      <div class="editor-head">
+        <div class="editor-title">
+          <span class="muted small">Selected zone</span>
+          <h2 id="zone-title"></h2>
+        </div>
+        <span id="zone-kind" class="badge mono"></span>
+      </div>
+
+      <div class="row field">
+        <label for="effect">Effect</label>
+        <select id="effect"></select>
+      </div>
+
+      <div class="row field" id="color-row">
+        <div class="field-head">
+          <label for="color-hex">Color</label>
+          <input type="text" id="color-hex" class="hex mono" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Hex color">
+        </div>
+        <div class="color-line">
+          <div class="swatches" role="group" aria-label="Preset colors">
+            <button type="button" class="swatch-btn" data-color="0f766e" aria-label="Teal" style="--c:#0f766e"></button>
+            <button type="button" class="swatch-btn" data-color="e11d48" aria-label="Red" style="--c:#e11d48"></button>
+            <button type="button" class="swatch-btn" data-color="d97706" aria-label="Amber" style="--c:#d97706"></button>
+            <button type="button" class="swatch-btn" data-color="2563eb" aria-label="Blue" style="--c:#2563eb"></button>
+            <button type="button" class="swatch-btn" data-color="7c3aed" aria-label="Violet" style="--c:#7c3aed"></button>
+            <button type="button" class="swatch-btn" data-color="ffffff" aria-label="White" style="--c:#ffffff"></button>
+          </div>
+          <label class="custom-color" for="color">
+            <input type="color" id="color">
+            <span>Custom</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="row field">
+        <div class="field-head">
+          <label for="brightness">Brightness</label>
+          <output id="brightness-out" class="mono muted" for="brightness"></output>
+        </div>
+        <input type="range" id="brightness" min="0" max="100" step="1">
+      </div>
+
+      <div class="row field" id="speed-row">
+        <div class="field-head">
+          <label for="speed">Speed</label>
+          <output id="speed-out" class="mono muted" for="speed"></output>
+        </div>
+        <input type="range" id="speed" min="1" max="10" step="1">
+      </div>
+
+      <div class="row field" id="leds-row">
+        <label for="leds">LED count</label>
+        <select id="leds" aria-describedby="leds-hint"></select>
+        <span id="leds-hint" class="muted small">Per device on the splitter; sets how long wave and cycle patterns are.</span>
+      </div>
+    </div>
+    <div class="editor-foot">
+      <button id="apply-all" type="button" class="btn btn-primary btn-big">Apply to all zones</button>
+    </div>
   </section>
 </main>
 <script src="app.js"></script>

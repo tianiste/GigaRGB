@@ -1,0 +1,204 @@
+//! IT8297 (Gigabyte RGB Fusion 2 USB) packet building and parsing.
+//!
+//! Pure functions only: no I/O, no Windows APIs, so this is unit-testable
+//! anywhere. Packet layouts are documented in PROTOCOL.md.
+
+/// USB vendor ID of the ITE controller.
+pub const VID: u16 = 0x048D;
+/// USB product ID of the IT8297.
+pub const PID: u16 = 0x8297;
+/// HID usage page of the RGB collection (COL02).
+pub const USAGE_PAGE: u16 = 0xFF89;
+/// HID usage of the RGB collection (COL02). COL01 (usage 0x10) is never used.
+pub const USAGE: u16 = 0xCC;
+/// Feature report ID; byte 0 of every packet.
+pub const REPORT_ID: u8 = 0xCC;
+/// Every packet is exactly this long, report ID included.
+pub const PACKET_LEN: usize = 64;
+
+pub type Packet = [u8; PACKET_LEN];
+
+/// An sRGB color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Rgb {
+    pub const BLACK: Rgb = Rgb { r: 0, g: 0, b: 0 };
+
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Rgb { r, g, b }
+    }
+
+    /// Parse `rrggbb` or `#rrggbb`.
+    pub fn from_hex(s: &str) -> Option<Rgb> {
+        let s = s.strip_prefix('#').unwrap_or(s);
+        if s.len() != 6 || !s.is_ascii() {
+            return None;
+        }
+        let v = u32::from_str_radix(s, 16).ok()?;
+        Some(Rgb::new((v >> 16) as u8, (v >> 8) as u8, v as u8))
+    }
+
+    pub fn to_hex(self) -> String {
+        format!("{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+    }
+}
+
+/// Hardware effect types understood by the controller (byte 11 of the effect packet).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum EffectType {
+    Off = 0,
+    Static = 1,
+}
+
+fn blank() -> Packet {
+    let mut p = [0u8; PACKET_LEN];
+    p[0] = REPORT_ID;
+    p
+}
+
+/// `CC 60 00`: ask the controller for its info report (read back with GetFeature).
+pub fn info_request() -> Packet {
+    let mut p = blank();
+    p[1] = 0x60;
+    p
+}
+
+/// `CC 28 FF 00`: apply (commit) pending effect packets on all zones.
+pub fn apply_all() -> Packet {
+    let mut p = blank();
+    p[1] = 0x28;
+    p[2] = 0xFF;
+    p
+}
+
+/// Effect packet for one zone (0..=7): header `0x20 + zone`, zone mask `1 << zone`.
+///
+/// color0 goes out as `0x00RRGGBB` little-endian (bytes `BB GG RR 00`),
+/// verified on hardware: `00 00 FF 00` shows red.
+pub fn effect_packet(zone: u8, effect: EffectType, color: Rgb, brightness: u8) -> Packet {
+    assert!(zone < 8, "zone index out of range: {zone}");
+    let mut p = blank();
+    p[1] = 0x20 + zone;
+    p[2..6].copy_from_slice(&(1u32 << zone).to_le_bytes());
+    if effect != EffectType::Off {
+        p[11] = effect as u8;
+        p[12] = brightness;
+        p[13] = 0; // min brightness
+        p[14] = color.b;
+        p[15] = color.g;
+        p[16] = color.r;
+        p[17] = 0;
+    }
+    p
+}
+
+/// Decoded `CC 60` info report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControllerInfo {
+    pub product: u8,
+    pub device_num: u8,
+    pub strip_detect: u8,
+    pub firmware: [u8; 4],
+    pub argb_count_enum: [u8; 6],
+    pub support_flags: u8,
+    pub name: String,
+    pub cal_strip0: [u8; 4],
+    pub cal_strip1: [u8; 4],
+    pub rgb_cali: [u8; 4],
+}
+
+impl ControllerInfo {
+    pub fn firmware_string(&self) -> String {
+        let f = self.firmware;
+        format!("{}.{}.{}.{}", f[0], f[1], f[2], f[3])
+    }
+}
+
+/// Parse the 64-byte info report. Byte 0 is not checked: Windows returns 0 there.
+pub fn parse_info(r: &Packet) -> ControllerInfo {
+    let four = |o: usize| [r[o], r[o + 1], r[o + 2], r[o + 3]];
+    let name_bytes = &r[12..40];
+    let end = name_bytes.iter().position(|&b| b == 0).unwrap_or(name_bytes.len());
+    let name = name_bytes[..end]
+        .iter()
+        .map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '?' })
+        .collect();
+    ControllerInfo {
+        product: r[1],
+        device_num: r[2],
+        strip_detect: r[3],
+        firmware: four(4),
+        argb_count_enum: [
+            r[8] & 0x0F,
+            r[8] >> 4,
+            r[9] & 0x0F,
+            r[9] >> 4,
+            r[10] & 0x0F,
+            r[10] >> 4,
+        ],
+        support_flags: r[11],
+        name,
+        cal_strip0: four(44),
+        cal_strip1: four(48),
+        rgb_cali: four(52),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(p: &[u8]) -> String {
+        p.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn effect_packet_matches_hardware_verified_bytes() {
+        // Sent 2026-12-13, showed red on zones 4 and 5.
+        let p = effect_packet(5, EffectType::Static, Rgb::new(0xFF, 0, 0), 0xFF);
+        assert_eq!(hex(&p[..18]), "CC 25 20 00 00 00 00 00 00 00 00 01 FF 00 00 00 FF 00");
+        assert!(p[18..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn off_packet_is_header_and_mask_only() {
+        let p = effect_packet(4, EffectType::Off, Rgb::new(1, 2, 3), 0xFF);
+        assert_eq!(hex(&p[..6]), "CC 24 10 00 00 00");
+        assert!(p[6..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn apply_and_info() {
+        assert_eq!(hex(&apply_all()[..4]), "CC 28 FF 00");
+        assert_eq!(hex(&info_request()[..3]), "CC 60 00");
+    }
+
+    #[test]
+    fn parses_real_report() {
+        // Report read from the user's controller on 2026-12-13.
+        let bytes = "00 01 00 07 01 00 01 00 00 00 00 00 49 54 38 32 39 37 2D 47 49 47 41 42 59 54 45 20 56 31 2E 30 2E 31 2E 30 00 00 00 00 00 00 00 00 02 00 01 00 02 01 00 00 00 01 02 00 00 00 00 00 00 00 00 00";
+        let v: Vec<u8> = bytes.split(' ').map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
+        let info = parse_info(&v.try_into().unwrap());
+        assert_eq!(info.name, "IT8297-GIGABYTE V1.0.1.0");
+        assert_eq!(info.device_num, 0);
+        assert_eq!(info.firmware_string(), "1.0.1.0");
+        assert_eq!(info.cal_strip0, [2, 0, 1, 0]);
+        assert_eq!(info.rgb_cali, [0, 1, 2, 0]);
+        assert_eq!(info.support_flags, 0);
+    }
+
+    #[test]
+    fn hex_colors() {
+        assert_eq!(Rgb::from_hex("ff8000"), Some(Rgb::new(255, 128, 0)));
+        assert_eq!(Rgb::from_hex("#00FF00"), Some(Rgb::new(0, 255, 0)));
+        assert_eq!(Rgb::from_hex("fff"), None);
+        assert_eq!(Rgb::from_hex("zzzzzz"), None);
+        assert_eq!(Rgb::new(1, 2, 255).to_hex(), "0102ff");
+    }
+}

@@ -1,0 +1,7 @@
+[package]
+name = "gigargb"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gigargb-core = { version = "0.1.0", path = "../gigargb-core" }
